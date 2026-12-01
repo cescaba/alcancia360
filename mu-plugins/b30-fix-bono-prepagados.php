@@ -99,6 +99,24 @@ function b30_ver() {
             $r['banner_hasta'] ?? '(vacío)',
             $r['creada_en'] ?? '(vacío)'
         );
+        printf(
+            "    alcance: cat_id=%s | slug=%s | marca=%s | linea=%s | sub=%s | dealer=%s | ambito=%s\n",
+            $r['scope_categoria_id'] ?? '?',
+            $r['scope_slug'] ?? '?',
+            $r['scope_marca_id'] ?? '?',
+            $r['scope_linea_codigo'] ?? '?',
+            $r['scope_subcategoria_id'] ?? '?',
+            $r['scope_dealer_id'] ?? '?',
+            $r['ambito'] ?? '?'
+        );
+        if (function_exists('billetera_bonus_admin_dry_run')) {
+            $dry = billetera_bonus_admin_dry_run($r);
+            printf(
+                "    este mes (según la regla): %d ventas de %d asesores\n",
+                $dry['ventas'],
+                $dry['asesores']
+            );
+        }
     }
 
     echo "\n=== VENTAS DE PREPAGADOS EN NOVIEMBRE (propias, por usuario) ===\n";
@@ -349,6 +367,9 @@ function b30_detalle($user_id) {
         exit;
     }
     $con_x2 = 0;
+    $cat    = $wpdb->prefix . 'billetera_categorias';
+    $tienda_id = get_user_meta($user_id, '_tienda_asociada', true);
+    $dealer_id = $tienda_id ? intval(get_post_meta($tienda_id, '_dealer_id', true)) : 0;
     foreach ($filas as $f) {
         $mult = (float) $f->bonus_multiplier;
         if ($mult > 1) { $con_x2++; }
@@ -364,6 +385,43 @@ function b30_detalle($user_id) {
             number_format((float) $f->monto_comision_sol, 2, '.', ''),
             rtrim(rtrim(number_format($mult, 2, '.', ''), '0'), '.'),
             $f->bonus_aplicado
+        );
+        // Trazado del motor: por qué esta fila recibe (o no) el bono hoy.
+        if (!function_exists('billetera_bonus_find_best_regla')) {
+            continue;
+        }
+        $fymd = substr((string) $f->creado_en, 0, 10);
+        $gan = billetera_bonus_find_best_regla(intval($f->subcategoria_id), $dealer_id, $fymd, (string) ($f->linea_codigo ?? ''));
+        if (!$gan) {
+            echo "    → motor: SIN regla ganadora para esta venta (dealer $dealer_id)\n";
+            continue;
+        }
+        $grupo = billetera_bonus_escalera_grupo($gan, $fymd);
+        if (empty($grupo)) {
+            $grupo = [billetera_bonus_normalize_regla($gan)];
+        }
+        $inicio = billetera_bonus_grupo_inicio($grupo, substr($fymd, 0, 7) . '-01 00:00:00');
+        list($cond, $cp) = billetera_bonus_cond_v2($gan);
+        $params = array_merge([$user_id, (string) $f->creado_en, intval($f->id)], $cp, [$inicio]);
+        $cnt = (int) $wpdb->get_var($wpdb->prepare("
+            SELECT COUNT(v2.id) FROM $ventas v2
+            JOIN $sub s2 ON v2.subcategoria_id = s2.id
+            JOIN $cat c ON s2.categoria_id = c.id
+            WHERE v2.usuario_id = %d AND (v2.creado_en < %s OR (v2.creado_en = %s AND v2.id < %d))
+              AND $cond AND v2.creado_en >= %s
+        ", ...$params));
+        $tramo_txt = 'NINGUNO (count insuficiente)';
+        foreach ($grupo as $t) {
+            if ($cnt >= max(1, intval($t['umbral'] ?? 1)) - 1) {
+                $tramo_txt = 'umbral ' . $t['umbral'] . ' → efecto ' . ($t['efecto_tipo'] ?? '?') . ' ' . ($t['efecto_valor'] ?? '?');
+            }
+        }
+        printf(
+            "    → motor: regla=%s | inicio=%s | previas=%d | tramo=%s\n",
+            $gan['id'] ?? '?',
+            $inicio,
+            $cnt,
+            $tramo_txt
         );
     }
     printf("Propias: %d filas, %d con ×2\n", count($filas), $con_x2);
