@@ -402,14 +402,15 @@ function b30_detalle($user_id) {
         }
         $inicio = billetera_bonus_grupo_inicio($grupo, substr($fymd, 0, 7) . '-01 00:00:00');
         list($cond, $cp) = billetera_bonus_cond_v2($gan);
-        $params = array_merge([$user_id, (string) $f->creado_en, intval($f->id)], $cp, [$inicio]);
-        $cnt = (int) $wpdb->get_var($wpdb->prepare("
+        $params = array_merge([$user_id, (string) $f->creado_en, (string) $f->creado_en, intval($f->id)], $cp, [$inicio]);
+        $sql_cnt = $wpdb->prepare("
             SELECT COUNT(v2.id) FROM $ventas v2
             JOIN $sub s2 ON v2.subcategoria_id = s2.id
             JOIN $cat c ON s2.categoria_id = c.id
             WHERE v2.usuario_id = %d AND (v2.creado_en < %s OR (v2.creado_en = %s AND v2.id < %d))
               AND $cond AND v2.creado_en >= %s
-        ", ...$params));
+        ", ...$params);
+        $cnt = (int) $wpdb->get_var($sql_cnt);
         $tramo_txt = 'NINGUNO (count insuficiente)';
         foreach ($grupo as $t) {
             if ($cnt >= max(1, intval($t['umbral'] ?? 1)) - 1) {
@@ -438,6 +439,10 @@ function b30_detalle($user_id) {
             $lista[] = sprintf('#%d(%s%s %s)', $p->id, $p->asesor_id ? 'ESPEJO de ' . $p->asesor_id . ', ' : '', $p->creado_en, $p->id_value);
         }
         echo "      filas contadas: " . ($lista ? implode(' | ', $lista) : '(ninguna)') . "\n";
+        echo "      [dbg] sql: " . preg_replace('/\s+/', ' ', (string) $wpdb->last_query) . "\n";
+        if ($wpdb->last_error) {
+            echo "      [dbg] error: " . $wpdb->last_error . "\n";
+        }
     }
     printf("Propias: %d filas, %d con ×2\n", count($filas), $con_x2);
 

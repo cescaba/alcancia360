@@ -3423,7 +3423,7 @@ function billetera_bonus_recalcular_usuario_mes($user_id, $fecha_ref_ymd) {
         if ((string) $f->creado_en < $inicio) {
             continue;
         }
-        $params = array_merge([$user_id, (string) $f->creado_en, $fid], $cond_params, [$inicio]);
+        $params = array_merge([$user_id, (string) $f->creado_en, (string) $f->creado_en, $fid], $cond_params, [$inicio]);
         $count = (int) $wpdb->get_var($wpdb->prepare("
             SELECT COUNT(v.id) FROM $ventas v
             JOIN $sub s ON v.subcategoria_id = s.id
