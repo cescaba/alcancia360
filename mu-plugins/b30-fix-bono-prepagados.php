@@ -423,6 +423,21 @@ function b30_detalle($user_id) {
             $cnt,
             $tramo_txt
         );
+        // ¿Qué filas exactas está contando? (para ver espejos/filas ajenas)
+        $previas = $wpdb->get_results($wpdb->prepare("
+            SELECT v2.id, v2.creado_en, v2.asesor_id, v2.usuario_id, v2.id_value
+            FROM $ventas v2
+            JOIN $sub s2 ON v2.subcategoria_id = s2.id
+            JOIN $cat c ON s2.categoria_id = c.id
+            WHERE v2.usuario_id = %d AND (v2.creado_en < %s OR (v2.creado_en = %s AND v2.id < %d))
+              AND $cond AND v2.creado_en >= %s
+            ORDER BY v2.id ASC
+        ", ...$params));
+        $lista = [];
+        foreach ((array) $previas as $p) {
+            $lista[] = sprintf('#%d(%s%s %s)', $p->id, $p->asesor_id ? 'ESPEJO de ' . $p->asesor_id . ', ' : '', $p->creado_en, $p->id_value);
+        }
+        echo "      filas contadas: " . ($lista ? implode(' | ', $lista) : '(ninguna)') . "\n";
     }
     printf("Propias: %d filas, %d con ×2\n", count($filas), $con_x2);
 
@@ -451,6 +466,36 @@ function b30_detalle($user_id) {
             number_format((float) $e->monto_comision_sol, 2, '.', ''),
             rtrim(rtrim(number_format((float) $e->bonus_multiplier, 2, '.', ''), '0'), '.')
         );
+    }
+
+    // Config de comisiones (asesor y jefe) de las subcategorías que vende —
+    // para diagnosticar espejos con monto 0.
+    $subs = array_values(array_unique(array_map(function ($f) { return intval($f->subcategoria_id); }, $filas)));
+    $dealer_row = $tienda_id ? get_post_meta($tienda_id, '_dealer_id', true) : '';
+    echo "\n=== COMISIONES CONFIGURADAS (dealer " . ($dealer_row !== '' ? $dealer_row : 'sin dealer') . ") ===\n";
+    if ($subs) {
+        $where_dealer = ($dealer_row !== '')
+            ? $wpdb->prepare(" AND (c.distribuidor_id = %s OR c.distribuidor_id IS NULL)", $dealer_row)
+            : '';
+        $coms = $wpdb->get_results("
+            SELECT c.subcategoria_id, c.linea_codigo, c.rol, c.distribuidor_id, c.monto, c.moneda, c.activo
+            FROM {$wpdb->prefix}billetera_comisiones c
+            WHERE c.subcategoria_id IN (" . implode(',', $subs) . ")
+              AND c.rol IN ('asesor', 'jefe_venta')" . $where_dealer . "
+            ORDER BY c.subcategoria_id, c.rol, c.distribuidor_id IS NULL
+        ");
+        foreach ((array) $coms as $c) {
+            printf(
+                "· sub %d linea %s rol %s dealer %s | %s %s | activo=%d\n",
+                $c->subcategoria_id,
+                $c->linea_codigo ?: '*',
+                $c->rol,
+                $c->distribuidor_id !== null ? $c->distribuidor_id : 'GENÉRICA',
+                $c->monto,
+                $c->moneda,
+                $c->activo
+            );
+        }
     }
 }
 
