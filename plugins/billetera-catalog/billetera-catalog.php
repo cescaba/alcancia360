@@ -34,6 +34,23 @@ require_once(plugin_dir_path(__FILE__) . 'includes/admin-reports-page.php');
 // Crear tablas de catálogo al activar
 register_activation_hook(__FILE__, 'billetera_create_catalog_tables');
 
+// Migración automática: agrega registrada_en a la tabla de ventas en sitios
+// ya instalados (una sola vez, marcado con option). Se ejecuta al cargar el
+// admin; sin necesidad de reactivar el plugin.
+add_action('admin_init', 'billetera_migrate_registrada_en');
+function billetera_migrate_registrada_en() {
+    if (get_option('billetera_registrada_en_ok')) {
+        return;
+    }
+    global $wpdb;
+    $t = $wpdb->prefix . 'billetera_ventas';
+    $cols = (array) $wpdb->get_col("SHOW COLUMNS FROM $t", 0);
+    if ($cols && !in_array('registrada_en', $cols, true)) {
+        $wpdb->query("ALTER TABLE $t ADD COLUMN registrada_en datetime NULL");
+    }
+    update_option('billetera_registrada_en_ok', 1, false);
+}
+
 // Desagendar los crons del resumen semanal al desactivar
 register_deactivation_hook(__FILE__, 'billetera_summary_unschedule');
 
@@ -686,6 +703,7 @@ function billetera_create_catalog_tables() {
             bonus_aplicado tinyint(1) NOT NULL DEFAULT 0,
             tc_aplicado decimal(10, 4) NULL,
             creado_en datetime DEFAULT CURRENT_TIMESTAMP,
+            registrada_en datetime NULL,
             PRIMARY KEY (id),
             KEY usuario_id (usuario_id),
             KEY subcategoria_id (subcategoria_id),
@@ -721,6 +739,11 @@ function billetera_create_catalog_tables() {
 
         if (!in_array('asesor_id', $column_names)) {
             $wpdb->query("ALTER TABLE $ventas_table ADD COLUMN asesor_id bigint(20)");
+        }
+
+        if (!in_array('registrada_en', $column_names)) {
+            // Momento real del registro (independiente de la fecha elegida).
+            $wpdb->query("ALTER TABLE $ventas_table ADD COLUMN registrada_en datetime NULL");
         }
     }
 
@@ -1005,15 +1028,12 @@ function billetera_ajax_register_sale_v2() {
     if ($fecha_timestamp === false) {
         wp_send_json_error(['message' => 'Fecha inválida']);
     }
-    // El asesor y el jefe registran con fecha de hoy (no pueden elegir ni
-    // modificar fechas). Solo el backoffice puede fechar ventas manualmente.
-    if (!current_user_can('manage_billetera_catalog')) {
-        // Asesor/jefe: fecha y hora real del registro (no pueden elegir).
-        $fecha_datetime = current_time('mysql');
-    } else {
-        // Backoffice: elige el día; la hora es la del registro.
-        $fecha_datetime = $fecha . ' ' . current_time('H:i:s');
-    }
+    // Todos pueden elegir la fecha de venta (hacia atrás sin límite; las
+    // futuras ya están bloqueadas arriba). creado_en guarda la fecha elegida
+    // (medianoche, convención histórica) y registrada_en el momento real del
+    // registro, independiente de la fecha elegida.
+    $fecha_datetime = date('Y-m-d 00:00:00', $fecha_timestamp);
+    $registrada_en  = current_time('mysql');
 
     // Obtener rol del usuario
     $user_role = $current_user->roles[0];
@@ -1058,7 +1078,8 @@ function billetera_ajax_register_sale_v2() {
         'bonus_aplicado' => $bonus_aplicado,
         'tc_aplicado' => $tc_ins,
         'creado_en' => $fecha_datetime,
-    ], ['%d', '%d', '%s', '%d', '%f', '%s', '%s', '%f', '%d', '%f', '%s']);
+        'registrada_en' => $registrada_en,
+    ], ['%d', '%d', '%s', '%d', '%f', '%s', '%s', '%f', '%d', '%f', '%s', '%s']);
 
     if ($result) {
         // Adjuntos opcionales (documentos) de esta venta
@@ -1162,13 +1183,13 @@ function billetera_ajax_register_sale_multi() {
     if ($fecha_timestamp > strtotime(current_time('Y-m-d'))) {
         wp_send_json_error(['message' => 'No puedes registrar ventas futuras']);
     }
-    if (!current_user_can('manage_billetera_catalog')) {
-        // Asesor/jefe: fecha y hora real del registro (no pueden elegir).
-        $fecha_datetime = current_time('mysql');
-    } else {
-        // Backoffice: elige el día; la hora es la del registro.
-        $fecha_datetime = $fecha . ' ' . current_time('H:i:s');
-    }
+
+    // Todos pueden elegir la fecha de venta (hacia atrás sin límite; las
+    // futuras ya están bloqueadas arriba). creado_en guarda la fecha elegida
+    // (medianoche, convención histórica) y registrada_en el momento real del
+    // registro, independiente de la fecha elegida.
+    $fecha_datetime = date('Y-m-d 00:00:00', $fecha_timestamp);
+    $registrada_en  = current_time('mysql');
 
     $user_role = $current_user->roles[0];
 
@@ -1266,7 +1287,8 @@ function billetera_ajax_register_sale_multi() {
             'bonus_aplicado' => $bonus_aplicado,
             'tc_aplicado' => $tc_ins,
             'creado_en' => $fecha_datetime,
-        ], ['%d', '%d', '%s', '%d', '%f', '%s', '%s', '%f', '%d', '%f', '%s']);
+            'registrada_en' => $registrada_en,
+        ], ['%d', '%d', '%s', '%d', '%f', '%s', '%s', '%f', '%d', '%f', '%s', '%s']);
 
         if (!$result) {
             $wpdb->query('ROLLBACK');
@@ -3045,7 +3067,8 @@ function billetera_register_jefe_comision($tienda_id, $subcategoria_id, $cantida
             'bonus_aplicado' => $bm_aplicado,
             'tc_aplicado' => billetera_get_tipo_cambio(),
             'creado_en' => $fecha_datetime,
-        ], ['%d', '%d', '%d', '%s', '%d', '%f', '%s', '%s', '%f', '%d', '%f', '%s']);
+            'registrada_en' => current_time('mysql'),
+        ], ['%d', '%d', '%d', '%s', '%d', '%f', '%s', '%s', '%f', '%d', '%f', '%s', '%s']);
     }
 }
 

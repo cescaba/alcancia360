@@ -104,7 +104,7 @@ function billetera_reports_detalle_query($desde, $hasta, $tipo = '', $paged = 1,
     $limit_sql = ($per_page > 0) ? " LIMIT %d OFFSET %d" : "";
 
     $sql = "
-        SELECT v.id, v.creado_en, v.id_type, v.id_value,
+        SELECT v.id, v.creado_en, v.registrada_en, v.id_type, v.id_value,
                v.monto_comision_sol, v.bonus_multiplier, v.cantidad, v.usuario_id,
                u.display_name AS asesor,
                tt.meta_value AS tipo_vendedor,
@@ -293,7 +293,7 @@ function billetera_reports_export() {
         return ($out === false || $out === null) ? $s : $out;
     };
 
-    fputcsv($out, array_map($cp, ['Fecha', 'Sucursal', 'Asesor', 'Jefe de sucursal', 'Tipo', 'Categoría', 'Subcategoría', 'Tipo identificador', 'Identificador', 'Unidades', 'Comisión (S/)', 'Adjuntos']), ';', '"');
+    fputcsv($out, array_map($cp, ['Fecha venta', 'Fecha registro', 'Sucursal', 'Asesor', 'Jefe de sucursal', 'Tipo', 'Categoría', 'Subcategoría', 'Tipo identificador', 'Identificador', 'Unidades', 'Comisión (S/)', 'Adjuntos']), ';', '"');
 
     $fmt = function ($n) {
         return number_format(floatval($n), 2, ',', '');
@@ -330,6 +330,7 @@ function billetera_reports_export() {
 
         fputcsv($out, array_map($cp, [
             mysql2date('d/m/Y', $d->creado_en),
+            !empty($d->registrada_en) ? mysql2date('d/m/Y H:i', $d->registrada_en) : '',
             $tienda_names[$tid] ?: '',
             $d->asesor ?: '',
             $jefe_txt,
@@ -344,7 +345,7 @@ function billetera_reports_export() {
         ]), ';', '"');
     }
 
-    fputcsv($out, array_map($cp, ['TOTAL', '', '', '', '', '', '', '', '', $tot_und, $fmt($tot_com), '']), ';', '"');
+    fputcsv($out, array_map($cp, ['TOTAL', '', '', '', '', '', '', '', '', '', $tot_und, $fmt($tot_com), '']), ';', '"');
 
     fclose($out);
     exit;
@@ -423,7 +424,8 @@ function billetera_render_reports_page() {
             <table class="wp-list-table widefat fixed striped" style="margin-top:16px;">
                 <thead>
                     <tr>
-                        <th>Fecha</th>
+                        <th>Fecha venta</th>
+                        <th>Registrado</th>
                         <th>Sucursal</th>
                         <th>Asesor</th>
                         <th>Jefe de sucursal</th>
@@ -450,6 +452,7 @@ function billetera_render_reports_page() {
                     ?>
                         <tr>
                             <td><?php echo esc_html(mysql2date('d/m/Y', $d->creado_en)); ?></td>
+                            <td><?php echo !empty($d->registrada_en) ? esc_html(mysql2date('d/m/Y H:i', $d->registrada_en)) : '—'; ?></td>
                             <td><?php echo esc_html($tienda_names[$tid_d] ?: '—'); ?></td>
                             <td><?php echo esc_html($d->asesor ?: '—'); ?></td>
                             <td><?php echo esc_html(billetera_reports_jefe_texto($det['jefes_map'], $tid_d, $tipo_v) ?: '—'); ?></td>
@@ -474,7 +477,7 @@ function billetera_render_reports_page() {
                 </tbody>
                 <tfoot>
                     <tr>
-                        <th colspan="9">Total del periodo (<?php echo intval($det['totales']['ventas']); ?> ventas)</th>
+                        <th colspan="10">Total del periodo (<?php echo intval($det['totales']['ventas']); ?> ventas)</th>
                         <th style="text-align:center;"><?php echo intval($det['totales']['unidades']); ?></th>
                         <th style="text-align:right;"><?php echo esc_html($fmt_sol($det['totales']['com'])); ?></th>
                         <th></th>
