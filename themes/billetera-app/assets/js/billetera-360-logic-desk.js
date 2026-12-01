@@ -1,6 +1,14 @@
 // Mi alcancia 360 - Lógica del formulario desktop "Registrar venta"
 
 (function () {
+    // Fecha de hoy en la zona del navegador (YYYY-MM-DD), no UTC.
+    function b360HoyLocal() {
+        var d = new Date();
+        var mm = String(d.getMonth() + 1).padStart(2, '0');
+        var dd = String(d.getDate()).padStart(2, '0');
+        return d.getFullYear() + '-' + mm + '-' + dd;
+    }
+
     var ID_PLACEHOLDERS = { placa: 'ABC-123', vin: 'KMHXX00XXXX000000', ot: 'OT-004521', factura: 'F001-000123' };
     var ID_LABELS = { placa: 'Placa', vin: 'VIN', ot: 'OT', factura: 'N° Factura' };
 
@@ -478,7 +486,7 @@
         if (submitBtn.disabled) return;
         if (!cart.length) return;
         var idVal = idInput.value.trim();
-        var fecha = fechaInput ? fechaInput.value : new Date().toISOString().split('T')[0];
+        var fecha = fechaInput ? fechaInput.value : b360HoyLocal();
         var items = cart.map(function (it) {
             return { subcategoria_id: parseInt(it.subId, 10), cantidad: parseInt(it.cant, 10) || 1 };
         });

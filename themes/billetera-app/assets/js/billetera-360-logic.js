@@ -1,5 +1,13 @@
 // Mi alcancia 360 - Lógica del formulario "Registrar venta"
 
+// Fecha de hoy en la zona del navegador (YYYY-MM-DD), no UTC.
+function b360HoyLocal() {
+    var d = new Date();
+    var mm = String(d.getMonth() + 1).padStart(2, '0');
+    var dd = String(d.getDate()).padStart(2, '0');
+    return d.getFullYear() + '-' + mm + '-' + dd;
+}
+
 const ID_PLACEHOLDERS = {
     placa: "ABC-123",
     vin: "KMHXX00XXXX000000",
@@ -488,7 +496,7 @@ function handleSubmit() {
 
     const idType = state.idType;
     const idVal = idInput.value.trim();
-    const fecha = fechaInput ? fechaInput.value : new Date().toISOString().split('T')[0];
+    const fecha = fechaInput ? fechaInput.value : b360HoyLocal();
     const items = cart.map(function (it) {
         return { subcategoria_id: parseInt(it.subId, 10), cantidad: parseInt(it.cant, 10) || 1 };
     });

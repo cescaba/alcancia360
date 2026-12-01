@@ -10,6 +10,7 @@
 !/plugins/hyundai-usuarios/
 !/themes/
 !/themes/billetera-app/
+!/mu-plugins/
 !/.github/
 
 # Ignorar carpetas de caché/sistema

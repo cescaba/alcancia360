@@ -962,7 +962,7 @@ function billetera_ajax_register_sale_v2() {
     $cantidad = intval($_POST['cantidad'] ?? 1);
     $id_type = sanitize_text_field($_POST['id_type'] ?? '');
     $id_value = sanitize_text_field($_POST['id_value'] ?? '');
-    $fecha = sanitize_text_field($_POST['fecha'] ?? date('Y-m-d'));
+    $fecha = sanitize_text_field($_POST['fecha'] ?? current_time('Y-m-d'));
     $subcategorias_table = $wpdb->prefix . 'billetera_subcategorias';
     $categorias_table = $wpdb->prefix . 'billetera_categorias';
 
@@ -999,7 +999,7 @@ function billetera_ajax_register_sale_v2() {
         wp_send_json_error(['message' => 'Formato de fecha inválido']);
     }
     $fecha_timestamp = strtotime($fecha);
-    if ($fecha_timestamp > strtotime(date('Y-m-d'))) {
+    if ($fecha_timestamp > strtotime(current_time('Y-m-d'))) {
         wp_send_json_error(['message' => 'No puedes registrar ventas futuras']);
     }
     if ($fecha_timestamp === false) {
@@ -1008,10 +1008,12 @@ function billetera_ajax_register_sale_v2() {
     // El asesor y el jefe registran con fecha de hoy (no pueden elegir ni
     // modificar fechas). Solo el backoffice puede fechar ventas manualmente.
     if (!current_user_can('manage_billetera_catalog')) {
-        $fecha = date('Y-m-d');
-        $fecha_timestamp = strtotime($fecha);
+        // Asesor/jefe: fecha y hora real del registro (no pueden elegir).
+        $fecha_datetime = current_time('mysql');
+    } else {
+        // Backoffice: elige el día; la hora es la del registro.
+        $fecha_datetime = $fecha . ' ' . current_time('H:i:s');
     }
-    $fecha_datetime = date('Y-m-d H:i:s', $fecha_timestamp);
 
     // Obtener rol del usuario
     $user_role = $current_user->roles[0];
@@ -1138,7 +1140,7 @@ function billetera_ajax_register_sale_multi() {
 
     $id_type  = sanitize_text_field($_POST['id_type'] ?? '');
     $id_value = sanitize_text_field($_POST['id_value'] ?? '');
-    $fecha    = sanitize_text_field($_POST['fecha'] ?? date('Y-m-d'));
+    $fecha    = sanitize_text_field($_POST['fecha'] ?? current_time('Y-m-d'));
     $items_raw = $_POST['items'] ?? '';
     $items     = is_string($items_raw) ? json_decode(wp_unslash($items_raw), true) : null;
 
@@ -1157,14 +1159,16 @@ function billetera_ajax_register_sale_multi() {
     if ($fecha_timestamp === false) {
         wp_send_json_error(['message' => 'Fecha inválida']);
     }
-    if ($fecha_timestamp > strtotime(date('Y-m-d'))) {
+    if ($fecha_timestamp > strtotime(current_time('Y-m-d'))) {
         wp_send_json_error(['message' => 'No puedes registrar ventas futuras']);
     }
     if (!current_user_can('manage_billetera_catalog')) {
-        $fecha = date('Y-m-d');
-        $fecha_timestamp = strtotime($fecha);
+        // Asesor/jefe: fecha y hora real del registro (no pueden elegir).
+        $fecha_datetime = current_time('mysql');
+    } else {
+        // Backoffice: elige el día; la hora es la del registro.
+        $fecha_datetime = $fecha . ' ' . current_time('H:i:s');
     }
-    $fecha_datetime = date('Y-m-d H:i:s', $fecha_timestamp);
 
     $user_role = $current_user->roles[0];
 
@@ -2969,7 +2973,7 @@ function billetera_bonus_retroactivo($regla, $user_id, $mes_inicio, $out, $tc, $
 
 function billetera_register_jefe_comision($tienda_id, $subcategoria_id, $cantidad, $distribuidor_id, $id_type, $id_value, $registrante_id = 0, $fecha_datetime = null, $bonus_multiplier = 1.0, $override_sol = null, $add_sol = null, $linea_codigo = '') {
     if (!$fecha_datetime) {
-        $fecha_datetime = date('Y-m-d H:i:s');
+        $fecha_datetime = current_time('mysql');
     }
     if (!$tienda_id) {
         return;

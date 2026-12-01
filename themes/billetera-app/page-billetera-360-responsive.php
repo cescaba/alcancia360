@@ -41,7 +41,12 @@ $movimientos_url = get_page_by_template('page-billetera-360-movimientos.php');
 $alcancia_img   = billetera_asset_url('/assets/img/alcancia.svg');
 
 $meses_cortos = array('ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic');
-$hoy_label = 'Hoy · ' . date('j') . ' ' . $meses_cortos[intval(date('n')) - 1] . ' ' . date('Y');
+$hoy_label = 'Hoy · ' . current_time('j') . ' ' . $meses_cortos[intval(current_time('n')) - 1] . ' ' . current_time('Y');
+
+// Solo backoffice (administrator / administrador_hyundai) puede elegir la
+// fecha de venta; para el resto el campo va bloqueado y el servidor fuerza
+// la fecha y hora del registro.
+$b360_puede_elegir_fecha = current_user_can('manage_billetera_catalog');
 ?>
 
 <!DOCTYPE html>
@@ -111,7 +116,7 @@ $hoy_label = 'Hoy · ' . date('j') . ' ' . $meses_cortos[intval(date('n')) - 1] 
                     <!-- Fecha de venta -->
                     <p class="reg-label">Fecha de venta</p>
                     <div class="reg-field">
-                        <input type="date" id="fecha-input" value="<?php echo date('Y-m-d'); ?>" style="">
+                        <input type="date" id="fecha-input" value="<?php echo current_time('Y-m-d'); ?>" <?php echo $b360_puede_elegir_fecha ? '' : 'disabled title="La fecha se registra automáticamente con el día y hora actual"'; ?>>
                     </div>
 
                     <!-- Marca -->
@@ -206,7 +211,7 @@ $hoy_label = 'Hoy · ' . date('j') . ' ' . $meses_cortos[intval(date('n')) - 1] 
                             </div>
                             <div>
                                 <div class="reg-desk__label">Fecha de venta</div>
-                                <input type="date" id="desk-fecha-input" value="<?php echo date('Y-m-d'); ?>">
+                                <input type="date" id="desk-fecha-input" value="<?php echo current_time('Y-m-d'); ?>" <?php echo $b360_puede_elegir_fecha ? '' : 'disabled title="La fecha se registra automáticamente con el día y hora actual"'; ?>>
                             </div>
                         </div>
 
