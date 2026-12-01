@@ -51,8 +51,10 @@ add_action('init', function () {
         b30_fix();
     } elseif ($accion === 'fechas') {
         b30_fechas(isset($_GET['aplicar']) && sanitize_key($_GET['aplicar']) === '1');
+    } elseif ($accion === 'detalle') {
+        b30_detalle(intval($_GET['user'] ?? 0));
     } else {
-        echo "Acción desconocida. Usa ?b30_action=ver | fix | fechas\n";
+        echo "Acción desconocida. Usa ?b30_action=ver | fix | fechas | detalle&user=ID\n";
     }
 
     echo "\n(Recuerda eliminar este archivo mu-plugin al terminar.)\n</pre>";
@@ -316,6 +318,82 @@ function b30_fechas($aplicar) {
     echo "\nFilas movidas a 2026-11-30 19:00:00: $upd\n";
     echo "Reprocesado:\n  - " . implode("\n  - ", array_map('esc_html', $rep)) . "\n";
     echo "Verifica en la app que esas ventas aparezcan con 30 nov y con el ×2 si el umbral quedó alcanzado.\n";
+}
+
+/**
+ * Estado real de un usuario en noviembre: sus ventas propias (con el
+ * multiplicador guardado) y los espejos de sus jefes. Para diagnosticar
+ * montos/×2 fila por fila.
+ */
+function b30_detalle($user_id) {
+    global $wpdb;
+    if ($user_id <= 0) {
+        echo "Agrega &user=ID (ej. ?b30_action=detalle&user=716)\n</pre>";
+        exit;
+    }
+    $ventas = $wpdb->prefix . 'billetera_ventas';
+    $sub    = $wpdb->prefix . 'billetera_subcategorias';
+    $u = get_userdata($user_id);
+    echo "=== USUARIO $user_id (" . ($u ? $u->user_login : '?') . ") — NOVIEMBRE ===\n";
+
+    $filas = $wpdb->get_results($wpdb->prepare("
+        SELECT v.*, s.nombre AS sub_nombre
+        FROM $ventas v
+        JOIN $sub s ON s.id = v.subcategoria_id
+        WHERE v.usuario_id = %d AND v.asesor_id IS NULL
+          AND v.creado_en >= '2026-11-01 00:00:00' AND v.creado_en < '2026-12-01 00:00:00'
+        ORDER BY v.creado_en ASC, v.id ASC
+    ", $user_id));
+    if (!$filas) {
+        echo "(sin ventas propias en noviembre)\n</pre>";
+        exit;
+    }
+    $con_x2 = 0;
+    foreach ($filas as $f) {
+        $mult = (float) $f->bonus_multiplier;
+        if ($mult > 1) { $con_x2++; }
+        printf(
+            "· id=%d %s | %s %s | sub %d (%s) | linea %s | S/ %s | ×%s | aplicado=%d\n",
+            $f->id,
+            $f->creado_en,
+            ucfirst((string) $f->id_type),
+            $f->id_value,
+            $f->subcategoria_id,
+            $f->sub_nombre,
+            $f->linea_codigo ?: '-',
+            number_format((float) $f->monto_comision_sol, 2, '.', ''),
+            rtrim(rtrim(number_format($mult, 2, '.', ''), '0'), '.'),
+            $f->bonus_aplicado
+        );
+    }
+    printf("Propias: %d filas, %d con ×2\n", count($filas), $con_x2);
+
+    $esp = $wpdb->get_results($wpdb->prepare("
+        SELECT v.id, v.usuario_id, v.creado_en, v.id_type, v.id_value,
+               v.monto_comision_sol, v.bonus_multiplier, s.nombre AS sub_nombre
+        FROM $ventas v
+        JOIN $sub s ON s.id = v.subcategoria_id
+        WHERE v.asesor_id = %d
+          AND v.creado_en >= '2026-11-01 00:00:00' AND v.creado_en < '2026-12-01 00:00:00'
+        ORDER BY v.id ASC
+    ", $user_id));
+    echo "\n=== ESPEJOS (comisiones del jefe por sus ventas) ===\n";
+    if (!$esp) {
+        echo "(ningún espejo — ojo si sus ventas deberían pagar al jefe)\n";
+    }
+    foreach ((array) $esp as $e) {
+        printf(
+            "· id=%d jefe=%d %s | %s %s (%s) | S/ %s | ×%s\n",
+            $e->id,
+            $e->usuario_id,
+            $e->creado_en,
+            ucfirst((string) $e->id_type),
+            $e->id_value,
+            $e->sub_nombre,
+            number_format((float) $e->monto_comision_sol, 2, '.', ''),
+            rtrim(rtrim(number_format((float) $e->bonus_multiplier, 2, '.', ''), '0'), '.')
+        );
+    }
 }
 
 /**
