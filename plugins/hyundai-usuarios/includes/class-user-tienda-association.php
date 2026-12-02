@@ -192,48 +192,21 @@ class HU_UserTiendaAssociation {
             'order' => 'ASC',
         ]);
 
-        // Jefe de Venta: multiselect de sucursales que administra (fuente de
-        // verdad: user meta _tiendas_del_jefe). Se espeja en cada tienda
-        // (_jefes_venta_asociados) al guardar.
-        if ($es_jefe) {
-            $mis_tiendas = get_user_meta($user->ID, '_tiendas_del_jefe', true);
-            if (!is_array($mis_tiendas)) {
-                $mis_tiendas = $mis_tiendas ? [$mis_tiendas] : [];
-            }
-            $mis_tiendas = array_map('intval', (array) $mis_tiendas);
-            ?>
-            <h3><?php esc_html_e('Sucursales que administras', 'hyundai-usuarios'); ?></h3>
-            <table class="form-table" role="presentation">
-                <tr>
-                    <th scope="row">
-                        <label for="jefe_tiendas"><?php esc_html_e('Selecciona las Sucursales', 'hyundai-usuarios'); ?></label>
-                    </th>
-                    <td>
-                        <select name="jefe_tiendas[]" id="jefe_tiendas" multiple="multiple" class="hu-chips" data-placeholder="Buscar sucursal…">
-                            <?php foreach ($tiendas as $t): ?>
-                                <option value="<?php echo esc_attr($t->ID); ?>"
-                                    <?php echo in_array(intval($t->ID), $mis_tiendas, true) ? 'selected="selected"' : ''; ?>>
-                                    <?php echo esc_html($t->post_title); ?>
-                                    <?php
-                                    $codigo = get_post_meta($t->ID, '_codigo', true);
-                                    if ($codigo) {
-                                        echo ' (' . esc_html($codigo) . ')';
-                                    }
-                                    ?>
-                                </option>
-                            <?php endforeach; ?>
-                        </select>
-                        <p class="description"><?php esc_html_e('Busca y haz clic para agregar o quitar sucursales. Estas sucursales definen tu equipo, tus metas y tus comisiones de jefe.', 'hyundai-usuarios'); ?></p>
-                    </td>
-                </tr>
-            </table>
-            <?php
-            return;
+        // Fuente de verdad: asesor → _tienda_asociada; jefe → _tiendas_del_jefe
+        // (se espeja en cada tienda (_jefes_venta_asociados) al guardar).
+        // Ambos campos se renderizan y el JS los muestra/oculta según el rol
+        // seleccionado, para poder cambiar el rol y asignar sucursal en un
+        // mismo guardado.
+        $tienda_actual  = intval(get_user_meta($user->ID, '_tienda_asociada', true));
+        $mis_tiendas    = get_user_meta($user->ID, '_tiendas_del_jefe', true);
+        if (!is_array($mis_tiendas)) {
+            $mis_tiendas = $mis_tiendas ? [$mis_tiendas] : [];
         }
+        $mis_tiendas = array_map('intval', (array) $mis_tiendas);
         ?>
         <h3><?php esc_html_e('Sucursal Asociada', 'hyundai-usuarios'); ?></h3>
         <table class="form-table" role="presentation">
-            <tr>
+            <tr id="hu-row-asesor-tienda">
                 <th scope="row">
                     <label for="tienda_asociada"><?php esc_html_e('Selecciona una Sucursal', 'hyundai-usuarios'); ?></label>
                 </th>
@@ -242,7 +215,7 @@ class HU_UserTiendaAssociation {
                         <option value="">— <?php esc_html_e('Ninguna', 'hyundai-usuarios'); ?> —</option>
                         <?php foreach ($tiendas as $t): ?>
                             <option value="<?php echo esc_attr($t->ID); ?>"
-                                <?php echo selected($tienda_id ?? '', $t->ID, false); ?>>
+                                <?php selected($tienda_actual, $t->ID); ?>>
                                 <?php echo esc_html($t->post_title); ?>
                                 <?php
                                 $codigo = get_post_meta($t->ID, '_codigo', true);
@@ -253,10 +226,50 @@ class HU_UserTiendaAssociation {
                             </option>
                         <?php endforeach; ?>
                     </select>
-                    <p class="description"><?php esc_html_e('La sucursal con la que trabajará este usuario.', 'hyundai-usuarios'); ?></p>
+                    <p class="description"><?php esc_html_e('La sucursal con la que trabajará este usuario (aplica a Asesores).', 'hyundai-usuarios'); ?></p>
+                </td>
+            </tr>
+            <tr id="hu-row-jefe-tiendas">
+                <th scope="row">
+                    <label for="jefe_tiendas"><?php esc_html_e('Sucursales que administra', 'hyundai-usuarios'); ?></label>
+                </th>
+                <td>
+                    <select name="jefe_tiendas[]" id="jefe_tiendas" multiple="multiple" class="hu-chips" data-placeholder="Buscar sucursal…">
+                        <?php foreach ($tiendas as $t): ?>
+                            <option value="<?php echo esc_attr($t->ID); ?>"
+                                <?php echo in_array(intval($t->ID), $mis_tiendas, true) ? 'selected="selected"' : ''; ?>>
+                                <?php echo esc_html($t->post_title); ?>
+                                <?php
+                                $codigo = get_post_meta($t->ID, '_codigo', true);
+                                if ($codigo) {
+                                    echo ' (' . esc_html($codigo) . ')';
+                                }
+                                ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                    <p class="description"><?php esc_html_e('Busca y haz clic para agregar o quitar sucursales. Solo aplica a Jefes de Venta: definen su equipo, sus metas y sus comisiones de jefe.', 'hyundai-usuarios'); ?></p>
                 </td>
             </tr>
         </table>
+        <script>
+        (function () {
+            var role = document.getElementById('role');
+            var rowAsesor = document.getElementById('hu-row-asesor-tienda');
+            var rowJefe = document.getElementById('hu-row-jefe-tiendas');
+            if (!rowAsesor || !rowJefe) return;
+
+            function toggle() {
+                var r = role && role.value ? role.value : <?php echo json_encode($es_jefe ? 'jefe_venta' : 'asesor'); ?>;
+                rowAsesor.style.display = (r === 'asesor') ? '' : 'none';
+                rowJefe.style.display = (r === 'jefe_venta') ? '' : 'none';
+            }
+            if (role) {
+                role.addEventListener('change', toggle);
+            }
+            toggle();
+        })();
+        </script>
         <?php
     }
 
