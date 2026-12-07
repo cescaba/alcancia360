@@ -106,7 +106,7 @@ function billetera_reports_detalle_query($desde, $hasta, $tipo = '', $paged = 1,
     $sql = "
         SELECT v.id, v.creado_en, v.registrada_en, v.id_type, v.id_value,
                v.monto_comision_sol, v.bonus_multiplier, v.cantidad, v.usuario_id,
-               u.display_name AS asesor,
+               COALESCE(NULLIF(TRIM(CONCAT_WS(' ', fn.meta_value, ln.meta_value)), ''), u.display_name) AS asesor,
                tt.meta_value AS tipo_vendedor,
                tm.meta_value AS tienda_id,
                s.nombre AS subcategoria, c.nombre AS categoria, l.nombre AS linea
@@ -114,6 +114,8 @@ function billetera_reports_detalle_query($desde, $hasta, $tipo = '', $paged = 1,
         LEFT JOIN {$wpdb->users} u ON u.ID = v.usuario_id
         LEFT JOIN $um tt ON tt.user_id = v.usuario_id AND tt.meta_key = 'billetera_tipo'
         LEFT JOIN $um tm ON tm.user_id = v.usuario_id AND tm.meta_key = '_tienda_asociada'
+        LEFT JOIN $um fn ON fn.user_id = v.usuario_id AND fn.meta_key = 'first_name'
+        LEFT JOIN $um ln ON ln.user_id = v.usuario_id AND ln.meta_key = 'last_name'
         LEFT JOIN $sub s ON s.id = v.subcategoria_id
         LEFT JOIN $cat c ON c.id = s.categoria_id
         LEFT JOIN $lin l ON l.codigo = COALESCE(v.linea_codigo, (SELECT b.linea_codigo FROM {$wpdb->prefix}billetera_subcategoria_lineas b WHERE b.subcategoria_id = s.id ORDER BY b.linea_codigo ASC LIMIT 1))
@@ -150,14 +152,27 @@ function billetera_reports_detalle_query($desde, $hasta, $tipo = '', $paged = 1,
 
     // Adjuntos: mapeados por grupo de venta (usuario + fecha + tipo + valor),
     // porque el archivo se vincula a la PRIMERA venta de esa venta multi-item.
+    // Se filtran por el mismo rango (y tipo) del reporte para no cargar
+    // toda la tabla en memoria.
     $adj_map = [];
     if ($rows) {
-        $in_ids = implode(',', array_map('intval', wp_list_pluck($rows, 'id')));
-        $adj_rows = $wpdb->get_results("
+        $adj_tipo_sql = '';
+        $adj_params = [$desde . ' 00:00:00', $hasta . ' 23:59:59'];
+        if ($tipo !== '') {
+            $adj_tipo_sql = "AND EXISTS (
+                SELECT 1 FROM $um t2
+                WHERE t2.user_id = gv.usuario_id AND t2.meta_key = 'billetera_tipo'
+                  AND (CASE WHEN t2.meta_value = '' THEN 'Venta' ELSE t2.meta_value END) = %s
+            )";
+            $adj_params[] = $tipo;
+        }
+        $adj_rows = $wpdb->get_results($wpdb->prepare("
             SELECT a.nombre, a.archivo, gv.usuario_id, gv.creado_en, gv.id_type, gv.id_value
             FROM $adj a
             INNER JOIN $v gv ON gv.id = a.venta_id
-        ");
+            WHERE gv.creado_en >= %s AND gv.creado_en <= %s
+            $adj_tipo_sql
+        ", ...$adj_params));
         foreach ((array) $adj_rows as $a) {
             $key = implode('|', [intval($a->usuario_id), (string) $a->creado_en, (string) $a->id_type, (string) $a->id_value]);
             $adj_map[$key][] = $a;
@@ -188,6 +203,7 @@ function billetera_reports_detalle_query($desde, $hasta, $tipo = '', $paged = 1,
  * @return array<int, array> Cada entrada: ['todos' => [id => nombre], 'tipo' => [id => tipo]]
  */
 function billetera_reports_jefes_map($rows) {
+    global $wpdb;
     $map = [];
     if (!$rows) {
         return $map;
@@ -200,27 +216,68 @@ function billetera_reports_jefes_map($rows) {
             $tienda_ids[$tid] = true;
         }
     }
+    if (!$tienda_ids) {
+        return $map;
+    }
+    $tids = array_keys($tienda_ids);
 
-    foreach (array_keys($tienda_ids) as $tid) {
+    // Precarga en bloque: convierte N consultas por tienda/jefe en unas pocas.
+    // _prime_post_caches deja get_the_title() posterior servido desde caché.
+    if (function_exists('_prime_post_caches')) {
+        _prime_post_caches($tids);
+    }
+    if (function_exists('update_postmeta_cache')) {
+        update_postmeta_cache($tids);
+    }
+
+    $jefes_por_tienda = [];
+    $all_jids = [];
+    foreach ($tids as $tid) {
         $jefes = get_post_meta($tid, '_jefes_venta_asociados', true);
         if (!is_array($jefes)) {
             $jefes = $jefes ? [$jefes] : [];
         }
+        $jefes = array_values(array_unique(array_filter(array_map('intval', (array) $jefes))));
+        if (!$jefes) {
+            continue;
+        }
+        $jefes_por_tienda[$tid] = $jefes;
+        foreach ($jefes as $jid) {
+            $all_jids[$jid] = true;
+        }
+    }
+    if (!$jefes_por_tienda) {
+        return $map;
+    }
 
+    // Usuarios y tipos en 2 consultas (en vez de 2 por cada jefe).
+    $uids = array_keys($all_jids);
+    $ph = implode(',', array_fill(0, count($uids), '%d'));
+    // phpcs:ignore -- IDs ya forzados a int.
+    $urows = $wpdb->get_results($wpdb->prepare("SELECT ID, display_name FROM {$wpdb->users} WHERE ID IN ($ph)", ...$uids));
+    $unames = [];
+    foreach ((array) $urows as $u) {
+        $unames[intval($u->ID)] = $u->display_name;
+    }
+    // phpcs:ignore -- IDs ya forzados a int.
+    $trows = $wpdb->get_results($wpdb->prepare("SELECT user_id, meta_value FROM {$wpdb->usermeta} WHERE user_id IN ($ph) AND meta_key = 'billetera_tipo'", ...$uids));
+    $tipos_all = [];
+    foreach ((array) $trows as $t) {
+        $uid = intval($t->user_id);
+        if (!isset($tipos_all[$uid])) {
+            $tipos_all[$uid] = ($t->meta_value === '' || $t->meta_value === null) ? 'Venta' : trim((string) $t->meta_value);
+        }
+    }
+
+    foreach ($jefes_por_tienda as $tid => $jids) {
         $todos = [];
         $tipos = [];
-        foreach ($jefes as $jid) {
-            $jid = intval($jid);
-            if (!$jid) {
+        foreach ($jids as $jid) {
+            if (!isset($unames[$jid])) {
                 continue;
             }
-            $u = get_userdata($jid);
-            if (!$u) {
-                continue;
-            }
-            $todos[$jid] = $u->display_name;
-            $jt = get_user_meta($jid, 'billetera_tipo', true);
-            $tipos[$jid] = ($jt === '' || $jt === null) ? 'Venta' : trim((string) $jt);
+            $todos[$jid] = $unames[$jid];
+            $tipos[$jid] = $tipos_all[$jid] ?? 'Venta';
         }
 
         if ($todos) {
@@ -293,7 +350,7 @@ function billetera_reports_export() {
         return ($out === false || $out === null) ? $s : $out;
     };
 
-    fputcsv($out, array_map($cp, ['Fecha venta', 'Fecha registro', 'Sucursal', 'Asesor', 'Jefe de sucursal', 'Tipo', 'Categoría', 'Subcategoría', 'Tipo identificador', 'Identificador', 'Unidades', 'Comisión (S/)', 'Adjuntos']), ';', '"');
+    fputcsv($out, array_map($cp, ['Fecha venta', 'Fecha registro', 'Sucursal', 'Asesor', 'Jefe de sucursal', 'Tipo', 'Categoría', 'Subcategoría', 'Línea', 'Tipo identificador', 'Identificador', 'Unidades', 'Comisión (S/)', 'Adjuntos']), ';', '"');
 
     $fmt = function ($n) {
         return number_format(floatval($n), 2, ',', '');
@@ -337,6 +394,7 @@ function billetera_reports_export() {
             $tipo_v,
             $d->categoria ?: '',
             $d->subcategoria ?: '',
+            $d->linea ?: '',
             $d->id_type ?: '',
             $d->id_value ?: '',
             intval($d->cantidad),
@@ -345,7 +403,7 @@ function billetera_reports_export() {
         ]), ';', '"');
     }
 
-    fputcsv($out, array_map($cp, ['TOTAL', '', '', '', '', '', '', '', '', '', $tot_und, $fmt($tot_com), '']), ';', '"');
+    fputcsv($out, array_map($cp, ['TOTAL', '', '', '', '', '', '', '', '', '', '', $tot_und, $fmt($tot_com), '']), ';', '"');
 
     fclose($out);
     exit;
@@ -432,6 +490,7 @@ function billetera_render_reports_page() {
                         <th>Tipo</th>
                         <th>Categoría</th>
                         <th>Subcategoría</th>
+                        <th>Línea</th>
                         <th>Tipo ident.</th>
                         <th>Identificador</th>
                         <th style="text-align:center;">Unidades</th>
@@ -458,7 +517,8 @@ function billetera_render_reports_page() {
                             <td><?php echo esc_html(billetera_reports_jefe_texto($det['jefes_map'], $tid_d, $tipo_v) ?: '—'); ?></td>
                             <td><?php echo esc_html($tipo_v); ?></td>
                             <td><?php echo esc_html($d->categoria ?: '—'); ?></td>
-                            <td><?php echo esc_html($d->subcategoria ?: '—'); ?> <span style="color:#9aa5b1;">· <?php echo esc_html($d->linea); ?></span></td>
+                            <td><?php echo esc_html($d->subcategoria ?: '—'); ?></td>
+                            <td><?php echo esc_html($d->linea ?: '—'); ?></td>
                             <td><?php echo esc_html(ucfirst((string) $d->id_type) ?: '—'); ?></td>
                             <td><code><?php echo esc_html((string) $d->id_value ?: '—'); ?></code></td>
                             <td style="text-align:center;"><?php echo intval($d->cantidad); ?></td>
@@ -477,7 +537,7 @@ function billetera_render_reports_page() {
                 </tbody>
                 <tfoot>
                     <tr>
-                        <th colspan="10">Total del periodo (<?php echo intval($det['totales']['ventas']); ?> ventas)</th>
+                        <th colspan="11">Total del periodo (<?php echo intval($det['totales']['ventas']); ?> ventas)</th>
                         <th style="text-align:center;"><?php echo intval($det['totales']['unidades']); ?></th>
                         <th style="text-align:right;"><?php echo esc_html($fmt_sol($det['totales']['com'])); ?></th>
                         <th></th>
@@ -486,12 +546,28 @@ function billetera_render_reports_page() {
             </table>
 
             <?php if ($det_pages > 1): ?>
-                <div style="margin-top:14px;text-align:right;">
-                    <?php for ($p = 1; $p <= $det_pages; $p++): ?>
-                        <?php if ($p === $paged) { echo '<strong style="padding:4px 8px;">' . $p . '</strong>'; } else { ?>
-                            <a class="button" style="padding:2px 9px;" href="<?php echo esc_url(add_query_arg(['page' => 'billetera_reporte_comisiones', 'desde' => $desde, 'hasta' => $hasta, 'tipo' => $tipo, 'paged' => $p], admin_url('admin.php'))); ?>"><?php echo $p; ?></a>
-                        <?php } ?>
-                    <?php endfor; ?>
+                <div class="tablenav" style="margin-top:14px;">
+                    <div class="tablenav-pages" style="text-align:right;">
+                        <?php
+                        $pag_base = add_query_arg([
+                            'page'   => 'billetera_reporte_comisiones',
+                            'desde'  => $desde,
+                            'hasta'  => $hasta,
+                            'tipo'   => $tipo,
+                            'paged'  => '%#%',
+                        ], admin_url('admin.php'));
+                        echo paginate_links([
+                            'base'      => $pag_base,
+                            'format'    => '',
+                            'current'   => $paged,
+                            'total'     => $det_pages,
+                            'prev_text' => '&lsaquo;',
+                            'next_text' => '&rsaquo;',
+                            'mid_size'  => 2,
+                            'end_size'  => 1,
+                        ]);
+                        ?>
+                    </div>
                 </div>
             <?php endif; ?>
         <?php endif; ?>
