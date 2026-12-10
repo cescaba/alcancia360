@@ -17,3 +17,8 @@ uploads/
 ai1wm-backups/
 upgrade/
 upgrade-temp-backup/
+
+# Themes default de WordPress (no son del proyecto)
+themes/ipsum/
+themes/twentytwenty*/
+themes/twenty-twenty*/

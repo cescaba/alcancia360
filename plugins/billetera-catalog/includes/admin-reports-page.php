@@ -481,7 +481,7 @@ function billetera_render_reports_page() {
         <?php if (!$det['rows']): ?>
             <p style="margin-top:16px;color:#5b6b80;">No hay ventas en el periodo seleccionado.</p>
         <?php else: ?>
-            <table class="wp-list-table widefat fixed striped" style="margin-top:16px;">
+            <table class="wp-list-table widefat fixed striped bc-table--report" style="margin-top:16px;">
                 <thead>
                     <tr>
                         <th>Fecha venta</th>

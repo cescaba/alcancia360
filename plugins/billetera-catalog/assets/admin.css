@@ -12,6 +12,15 @@
     max-width: 1180px;
 }
 
+/* Variante ancha: las pantallas con tablas usan todo el ancho del admin.
+   Las tarjetas con formulario se contienen para seguir legibles. */
+.bc-wrap--wide {
+    max-width: none;
+}
+.bc-wrap--wide .bc-card:has(> form) {
+    max-width: 940px;
+}
+
 .bc-title {
     font-weight: 700;
     color: #0f1b2e;
@@ -118,6 +127,112 @@
 .bc-mt { margin-top: 16px; }
 
 .bc-wrap .wp-list-table th { font-weight: 600; }
+
+/* Tablas a ancho completo: scroll horizontal dentro de la tarjeta,
+   filas con hover y primera columna con wrap (el resto no se parte).
+   Sin cabecera fija vertical: las tarjetas no hacen scroll vertical y el
+   sticky solo provocaba solapes con el primer registro. */
+.bc-wrap--wide .bc-card {
+    overflow-x: auto;
+}
+.bc-wrap--wide .wp-list-table {
+    table-layout: auto;
+    width: 100%;
+    min-width: 720px;
+    border: 0;
+    border-collapse: separate;
+    border-spacing: 0;
+}
+.bc-wrap--wide .wp-list-table thead th {
+    background: #f6f7f7;
+    color: #50575e;
+    font-size: 12.5px;
+    font-weight: 600;
+    padding: 12px 16px;
+    border-bottom: 1px solid #e5e5e5;
+    white-space: nowrap;
+}
+.bc-wrap--wide .wp-list-table thead th:first-child {
+    text-align: left;
+}
+.bc-wrap--wide .wp-list-table tbody td {
+    vertical-align: middle;
+    background: #fff;
+    font-size: 13.5px;
+    color: #1d2327;
+    padding: 14px 16px;
+    border-bottom: 1px solid #f0f0f1;
+}
+.bc-wrap--wide .wp-list-table tbody td:first-child {
+    white-space: normal;
+    min-width: 220px;
+    background: #fafafa;
+    color: #50575e;
+}
+.bc-wrap--wide .wp-list-table tbody td:not(:first-child),
+.bc-wrap--wide .wp-list-table thead th:not(:first-child) {
+    white-space: nowrap;
+    width: 1%;
+}
+.bc-wrap--wide .wp-list-table tbody tr:hover > td {
+    background: #f5f7fb;
+}
+.bc-wrap--wide .wp-list-table tbody tr:hover > td:first-child {
+    background: #f0f3f7;
+}
+.bc-wrap--wide .wp-list-table .num,
+.bc-wrap--wide .wp-list-table td.num {
+    text-align: right;
+}
+.bc-wrap--wide .wp-list-table tbody a {
+    color: #2271b1;
+}
+
+/* Columnas ID: se ciñen a su contenido aunque sean primera columna
+   (sin el min-width de la primera columna descriptiva). */
+.bc-wrap--wide .wp-list-table .col-id {
+    width: 1% !important;
+    min-width: 0 !important;
+    white-space: nowrap;
+}
+
+/* Tabla extensa del reporte: anchos naturales, texto con wrap acotado,
+   primera columna y totales fijos al hacer scroll. */
+.bc-wrap--wide .wp-list-table.bc-table--report {
+    min-width: 1600px;
+}
+.bc-wrap--wide .wp-list-table.bc-table--report thead th,
+.bc-wrap--wide .wp-list-table.bc-table--report tbody td {
+    width: auto;
+}
+.bc-wrap--wide .wp-list-table.bc-table--report thead th:first-child,
+.bc-wrap--wide .wp-list-table.bc-table--report tbody td:first-child,
+.bc-wrap--wide .wp-list-table.bc-table--report tfoot th:first-child {
+    min-width: 0;
+    width: 1%;
+}
+.bc-wrap--wide .wp-list-table.bc-table--report tbody td:nth-child(3),
+.bc-wrap--wide .wp-list-table.bc-table--report tbody td:nth-child(4),
+.bc-wrap--wide .wp-list-table.bc-table--report tbody td:nth-child(6),
+.bc-wrap--wide .wp-list-table.bc-table--report tbody td:nth-child(8),
+.bc-wrap--wide .wp-list-table.bc-table--report tbody td:nth-child(9),
+.bc-wrap--wide .wp-list-table.bc-table--report tbody td:nth-child(15) {
+    white-space: normal;
+    min-width: 140px;
+    max-width: 230px;
+}
+.bc-wrap--wide .wp-list-table.bc-table--report thead th:first-child,
+.bc-wrap--wide .wp-list-table.bc-table--report tbody td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 6;
+    box-shadow: 1px 0 0 #e5e5e5;
+}
+.bc-wrap--wide .wp-list-table.bc-table--report tfoot th {
+    background: #f6f7f7;
+    padding: 12px 16px;
+    border-top: 1px solid #e5e5e5;
+}
 
 /* Tabs solo página Reglas de bonificación */
 .bc-bonus-tabs__nav { margin-bottom: 4px; padding-top: 0; }

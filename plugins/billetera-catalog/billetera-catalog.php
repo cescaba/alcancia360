@@ -3509,6 +3509,129 @@ function billetera_bonus_recalcular_usuario_mes($user_id, $fecha_ref_ymd) {
     }
 }
 
+/**
+ * Recalcula el bono del mes en curso para todos los asesores de una vez.
+ * Solo toca el mes actual (nunca meses cerrados). Para cada asesor:
+ * 1) repropaga sus ventas propias con las reglas vigentes,
+ * 2) reconstruye los espejos del jefe del mes (borra y regenera),
+ * 3) repropaga el mes de cada jefe tocado.
+ * Devuelve ['usuarios' => n, 'ventas' => n].
+ */
+function billetera_bonus_recalcular_mes_actual() {
+    global $wpdb;
+    $ventas = $wpdb->prefix . 'billetera_ventas';
+    $now = billetera_stats_local_now();
+    $mes_inicio = $now->format('Y-m-01 00:00:00');
+    $mes_fin = (clone $now)->modify('first day of next month')->format('Y-m-d H:i:s');
+    $mes_ref = $now->format('Y-m-d');
+
+    $owners = $wpdb->get_col($wpdb->prepare("
+        SELECT DISTINCT usuario_id FROM $ventas
+        WHERE creado_en >= %s AND creado_en < %s AND asesor_id IS NULL
+    ", $mes_inicio, $mes_fin));
+    $owners = array_values(array_filter(array_map('intval', (array) $owners)));
+    if (empty($owners)) {
+        return ['usuarios' => 0, 'ventas' => 0];
+    }
+    if (function_exists('set_time_limit')) {
+        @set_time_limit(300);
+    }
+    $total_ventas = (int) $wpdb->get_var($wpdb->prepare("
+        SELECT COUNT(*) FROM $ventas
+        WHERE creado_en >= %s AND creado_en < %s AND asesor_id IS NULL
+    ", $mes_inicio, $mes_fin));
+
+    $jefes_all = [];
+    foreach ($owners as $owner_id) {
+        billetera_bonus_recalcular_usuario_mes($owner_id, $mes_ref);
+
+        $tienda_id = get_user_meta($owner_id, '_tienda_asociada', true);
+        if (!$tienda_id) {
+            continue;
+        }
+        // Jefes que tenían espejo este mes (para repropagarlos después).
+        $espejos_prev = $wpdb->get_col($wpdb->prepare("
+            SELECT DISTINCT usuario_id FROM $ventas
+            WHERE asesor_id = %d AND creado_en >= %s AND creado_en < %s
+        ", $owner_id, $mes_inicio, $mes_fin));
+        foreach ((array) $espejos_prev as $jid) {
+            $jid = intval($jid);
+            if ($jid > 0) {
+                $jefes_all[$jid] = true;
+            }
+        }
+        // Borra espejos del mes y los regenera desde las ventas ya recalculadas.
+        $wpdb->query($wpdb->prepare(
+            "DELETE FROM $ventas WHERE asesor_id = %d AND creado_en >= %s AND creado_en < %s",
+            $owner_id, $mes_inicio, $mes_fin
+        ));
+        $restantes = $wpdb->get_results($wpdb->prepare("
+            SELECT * FROM $ventas
+            WHERE usuario_id = %d AND asesor_id IS NULL AND creado_en >= %s AND creado_en < %s
+            ORDER BY creado_en ASC, id ASC
+        ", $owner_id, $mes_inicio, $mes_fin));
+        $dealer_id = get_post_meta($tienda_id, '_dealer_id', true);
+        foreach ((array) $restantes as $r) {
+            $fymd = substr((string) $r->creado_en, 0, 10);
+            $gan = billetera_bonus_find_best_regla(intval($r->subcategoria_id), $dealer_id, $fymd, (string) ($r->linea_codigo ?? ''));
+            if (!$gan) {
+                billetera_register_jefe_comision($tienda_id, intval($r->subcategoria_id), max(1, intval($r->cantidad ?? 1)), $dealer_id, (string) ($r->id_type ?? ''), (string) ($r->id_value ?? ''), $owner_id, (string) $r->creado_en, 1.0, null, null, (string) ($r->linea_codigo ?? ''));
+                continue;
+            }
+            $grupo = billetera_bonus_escalera_grupo($gan, $fymd);
+            if (empty($grupo)) {
+                $grupo = [billetera_bonus_normalize_regla($gan)];
+            }
+            $inicio = billetera_bonus_grupo_inicio($grupo, $mes_inicio);
+            list($cond, $cp) = billetera_bonus_cond_v2($gan);
+            $sub = $wpdb->prefix . 'billetera_subcategorias';
+            $cat = $wpdb->prefix . 'billetera_categorias';
+            $cnt_params = array_merge([$owner_id, (string) $r->creado_en, (string) $r->creado_en, intval($r->id)], $cp, [$inicio]);
+            $cnt = (int) $wpdb->get_var($wpdb->prepare("
+                SELECT COUNT(v2.id) FROM $ventas v2
+                JOIN $sub s ON v2.subcategoria_id = s.id
+                JOIN $cat c ON s.categoria_id = c.id
+                WHERE v2.usuario_id = %d AND (v2.creado_en < %s OR (v2.creado_en = %s AND v2.id < %d))
+                  AND $cond AND v2.creado_en >= %s
+            ", ...$cnt_params));
+            $tr = null;
+            foreach ($grupo as $t) {
+                if ($cnt >= max(1, intval($t['umbral'] ?? 1)) - 1) {
+                    $tr = $t;
+                }
+            }
+            $jm = 1.0;
+            $jo = null;
+            $ja = null;
+            if ($tr) {
+                $tt = (string) ($tr['efecto_tipo'] ?? 'multiplicar');
+                $cj = !empty($tr['aplica_jefe']);
+                $tcf = (isset($r->tc_aplicado) && floatval($r->tc_aplicado) > 0) ? floatval($r->tc_aplicado) : billetera_get_tipo_cambio();
+                $fac = (($tr['efecto_moneda'] ?? 'USD') === 'PEN') ? 1.0 : $tcf;
+                $cant = max(1, intval($r->cantidad ?? 1));
+                if ($tt === 'fijo') {
+                    $fj = round((float) ($tr['efecto_jefe_valor'] ?? 0) * $fac * $cant, 2);
+                    $jo = ($cj && (float) ($tr['efecto_jefe_valor'] ?? 0) > 0) ? $fj : null;
+                } elseif ($tt === 'sumar') {
+                    $fj = round((float) ($tr['efecto_jefe_valor'] ?? 0) * $fac * $cant, 2);
+                    $ja = ($cj && (float) ($tr['efecto_jefe_valor'] ?? 0) > 0) ? $fj : null;
+                } else {
+                    $m = (float) ($tr['efecto_valor'] ?? ($tr['multiplicador'] ?? 1));
+                    $jm = $cj ? $m : 1.0;
+                }
+            }
+            billetera_register_jefe_comision($tienda_id, intval($r->subcategoria_id), max(1, intval($r->cantidad ?? 1)), $dealer_id, (string) ($r->id_type ?? ''), (string) ($r->id_value ?? ''), $owner_id, (string) $r->creado_en, $jm, $jo, $ja, (string) ($r->linea_codigo ?? ''));
+        }
+    }
+    foreach (array_keys($jefes_all) as $jid) {
+        billetera_bonus_recalcular_usuario_mes(intval($jid), $mes_ref);
+    }
+    if (function_exists('billetera_rank_cache_bust')) {
+        billetera_rank_cache_bust();
+    }
+    return ['usuarios' => count($owners), 'ventas' => $total_ventas];
+}
+
 add_action('wp_ajax_billetera_delete_sale', 'billetera_ajax_delete_sale');
 
 function billetera_ajax_delete_sale() {

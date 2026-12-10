@@ -105,6 +105,7 @@ function billetera_summary_create_queue_table() {
         email varchar(190) NOT NULL,
         week_start datetime NOT NULL,
         week_end datetime NOT NULL,
+        kind varchar(20) NOT NULL DEFAULT 'asesor',
         status varchar(20) NOT NULL DEFAULT 'pending',
         attempts int(11) NOT NULL DEFAULT 0,
         error text NULL,
@@ -113,11 +114,41 @@ function billetera_summary_create_queue_table() {
         PRIMARY KEY (id),
         KEY status (status),
         KEY user_id (user_id),
-        KEY week_start (week_start)
+        KEY week_start (week_start),
+        KEY kind (kind)
     ) $charset_collate;";
 
     require_once(ABSPATH . 'wp-admin/includes/upgrade.php');
     dbDelta($sql);
+    billetera_summary_ensure_kind_column();
+}
+
+/**
+ * Migración: añade `kind` a colas creadas antes del aviso a jefes.
+ * 'asesor' = resumen actual, 'jefe' = asesores sin ventas de su equipo.
+ */
+function billetera_summary_ensure_kind_column() {
+    global $wpdb;
+    $table = billetera_summary_queue_table();
+    $col = $wpdb->get_var($wpdb->prepare(
+        "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = 'kind'",
+        DB_NAME, $table
+    ));
+    if (!$col) {
+        $wpdb->query("ALTER TABLE $table ADD COLUMN kind varchar(20) NOT NULL DEFAULT 'asesor', ADD KEY kind (kind)");
+    }
+}
+
+function billetera_summary_has_kind_column() {
+    global $wpdb;
+    static $has = null;
+    if ($has !== null) {
+        return $has;
+    }
+    $table = billetera_summary_queue_table();
+    $col = $wpdb->get_var("SHOW COLUMNS FROM $table LIKE 'kind'");
+    $has = !empty($col);
+    return $has;
 }
 
 // ============================================================================
@@ -658,6 +689,215 @@ function billetera_summary_get_payload($user_id, $week_start, $week_end, $stats_
     ];
 }
 
+// ============================================================================
+// Aviso a jefes: asesores sin ventas en la semana
+// ============================================================================
+
+/**
+ * Equipo del jefe: asesores con _tienda_asociada en sus tiendas.
+ * Usa billetera_ranking_jefe_asesores() (respeta filtro por tipo) si existe.
+ */
+function billetera_summary_jefe_equipo($jefe_id) {
+    $jefe_id = intval($jefe_id);
+    if (function_exists('billetera_ranking_jefe_asesores')) {
+        return array_map('intval', (array) billetera_ranking_jefe_asesores($jefe_id));
+    }
+    if (!function_exists('billetera_jefe_tiendas')) {
+        return [];
+    }
+    $tiendas = array_keys((array) billetera_jefe_tiendas($jefe_id));
+    if (empty($tiendas)) {
+        return [];
+    }
+    $ids = get_users([
+        'role' => 'asesor',
+        'fields' => 'ID',
+        'number' => -1,
+        'meta_query' => [
+            ['key' => '_tienda_asociada', 'value' => array_map('intval', $tiendas), 'compare' => 'IN'],
+        ],
+    ]);
+    return array_map('intval', (array) $ids);
+}
+
+function billetera_summary_get_payload_jefe($jefe_id, $week_start, $week_end) {
+    global $wpdb;
+    $jefe_id = intval($jefe_id);
+    $v = $wpdb->prefix . 'billetera_ventas';
+
+    $tiendas = function_exists('billetera_jefe_tiendas') ? billetera_jefe_tiendas($jefe_id) : [];
+    $equipo = billetera_summary_jefe_equipo($jefe_id);
+    $equipo = array_values(array_unique(array_filter(array_map('intval', $equipo))));
+
+    if (empty($equipo)) {
+        return ['tiendas' => $tiendas, 'equipo_total' => 0, 'con_ventas' => 0, 'sin_total' => 0, 'sin_ventas' => [], 'ventas_equipo' => 0];
+    }
+
+    $in = implode(',', array_fill(0, count($equipo), '%d'));
+    $con_ventas_map = [];
+    $rows = $wpdb->get_results($wpdb->prepare(
+        "SELECT usuario_id, COUNT(*) AS n FROM $v WHERE usuario_id IN ($in) AND creado_en >= %s AND creado_en < %s AND asesor_id IS NULL GROUP BY usuario_id",
+        array_merge($equipo, [$week_start, $week_end])
+    ));
+    foreach ((array) $rows as $r) {
+        $con_ventas_map[intval($r->usuario_id)] = intval($r->n);
+    }
+    $ventas_equipo = array_sum($con_ventas_map);
+
+    // Última venta previa al cierre de la semana (para contexto genérico).
+    $ultimas = [];
+    $rows_u = $wpdb->get_results($wpdb->prepare(
+        "SELECT usuario_id, MAX(creado_en) AS ultima FROM $v WHERE usuario_id IN ($in) AND creado_en < %s AND asesor_id IS NULL GROUP BY usuario_id",
+        array_merge($equipo, [$week_end])
+    ));
+    foreach ((array) $rows_u as $r) {
+        $ultimas[intval($r->usuario_id)] = (string) $r->ultima;
+    }
+
+    $sin = [];
+    foreach ($equipo as $aid) {
+        if (!empty($con_ventas_map[$aid])) {
+            continue;
+        }
+        $u = get_userdata($aid);
+        if (!$u) {
+            continue;
+        }
+        $tid = intval(get_user_meta($aid, '_tienda_asociada', true));
+        $sin[] = [
+            'id' => $aid,
+            'nombre' => $u->display_name,
+            'email' => $u->user_email,
+            'tienda' => $tiendas[$tid] ?? '',
+            'ultima_venta' => $ultimas[$aid] ?? '',
+        ];
+    }
+    usort($sin, function ($a, $b) {
+        return strcasecmp((string) $a['nombre'], (string) $b['nombre']);
+    });
+
+    return [
+        'tiendas' => $tiendas,
+        'equipo_total' => count($equipo),
+        'con_ventas' => count($equipo) - count($sin),
+        'sin_total' => count($sin),
+        'sin_ventas' => $sin,
+        'ventas_equipo' => $ventas_equipo,
+    ];
+}
+
+function billetera_summary_subject_jefe($week_start, $week_end, $payload = null) {
+    $n = intval($payload['sin_total'] ?? 0);
+    $label = billetera_summary_week_label($week_start, $week_end);
+    if ($n > 0) {
+        return 'Tu equipo semanal · ' . $n . ($n === 1 ? ' asesor sin ventas' : ' asesores sin ventas') . ' · ' . $label;
+    }
+    return 'Tu equipo semanal · ' . $label;
+}
+
+function billetera_summary_render_jefe($user, $week_start, $week_end, $payload = null) {
+    if (!is_array($payload)) {
+        $payload = billetera_summary_get_payload_jefe($user ? $user->ID : 0, $week_start, $week_end);
+    }
+    $logo_simple = billetera_summary_logo_simple_url();
+    $brand  = billetera_summary_header_brand_url();
+    $nombre = billetera_summary_first_names($user ? $user->display_name : '');
+    $label_long = billetera_summary_week_label_long($week_start, $week_end);
+    $label_short = billetera_summary_week_label($week_start, $week_end);
+    $site   = get_bloginfo('name');
+    $url    = home_url('/');
+
+    $total = intval($payload['equipo_total'] ?? 0);
+    $con = intval($payload['con_ventas'] ?? 0);
+    $sin = intval($payload['sin_total'] ?? 0);
+    $sin_lista = array_slice((array) ($payload['sin_ventas'] ?? []), 0, 30);
+    $tiendas_txt = implode(', ', array_values((array) ($payload['tiendas'] ?? [])));
+
+    $F = "font-family:'Barlow','Roboto',Arial,Helvetica,sans-serif";
+    $FC = "font-family:'Barlow Condensed','Roboto Condensed','Barlow','Roboto',Arial,Helvetica,sans-serif";
+
+    $filas = '';
+    foreach ($sin_lista as $a) {
+        $ult = '';
+        if (!empty($a['ultima_venta'])) {
+            try {
+                $dt = new DateTime($a['ultima_venta'], wp_timezone());
+                $ult = 'Últ. venta: ' . date_i18n('j M', $dt->getTimestamp());
+            } catch (Exception $ex) {
+            }
+        }
+        $filas .= '<tr>'
+            . '<td style="padding:10px 14px;border-top:1px solid #DCE3EB;font-size:14px;font-weight:600;color:#0E2438;' . $F . '">' . esc_html($a['nombre']) . '</td>'
+            . '<td style="padding:10px 14px;border-top:1px solid #DCE3EB;font-size:12px;color:#5B6B80;' . $F . '">' . esc_html($a['tienda'] !== '' ? $a['tienda'] : '—') . '</td>'
+            . '<td align="right" style="padding:10px 14px;border-top:1px solid #DCE3EB;font-size:12px;color:#5B6B80;' . $F . '">' . esc_html($ult !== '' ? $ult : 'Sin registros') . '</td>'
+            . '</tr>';
+    }
+    $mas = $sin - count($sin_lista);
+    if ($mas > 0) {
+        $filas .= '<tr><td colspan="3" style="padding:10px 14px;border-top:1px solid #DCE3EB;font-size:12px;color:#5B6B80;' . $F . '">+' . intval($mas) . ' asesores más sin ventas esta semana.</td></tr>';
+    }
+
+    return '<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><style>@import url("https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@700&family=Roboto:wght@400;500;700&family=Roboto+Condensed:wght@700&display=swap");@media only screen and (max-width:480px){.bc-container{width:100% !important;max-width:100% !important;}.bc-pad{padding-left:16px !important;padding-right:16px !important;}.bc-header{padding:18px 16px !important;}.bc-hero-text,.bc-hero-img{display:block !important;width:100% !important;text-align:center !important;}.bc-kpi{display:block !important;width:100% !important;max-width:100% !important;box-sizing:border-box !important;border-left:0 !important;border-right:0 !important;border-top:1px solid #DCE3EB !important;}.bc-kpi:first-child{border-top:0 !important;}}</style><title>' . esc_html($site) . '</title></head>'
+    . '<body style="margin:0;padding:0;background:#E4EAF1;color:#0E2438;">'
+    . '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#E4EAF1;padding:0;"><tr><td align="center">'
+    . '<table role="presentation" width="600" cellpadding="0" cellspacing="0" class="bc-container" style="width:100%;max-width:600px;background:#FFFFFF;">'
+    . '<tr><td class="bc-pad bc-header" style="background:#0A6CB4;padding:18px 28px;">'
+    . '<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>'
+    . '<td valign="middle"><table role="presentation" cellpadding="0" cellspacing="0"><tr>'
+    . '<td valign="middle"><img src="' . esc_url($logo_simple) . '" alt="" width="48" height="28" style="width:48px;height:28px;display:block;border:0;"></td>'
+    . '<td valign="middle" style="padding-left:12px;">'
+    . ($brand !== '' ? '<img src="' . esc_url($brand) . '" alt="Gildemeister" height="14" style="height:14px;display:block;border:0;">' : '<div style="font-size:13px;font-weight:700;color:#FFFFFF;' . $F . '">GILDEMEISTER</div>')
+    . '<div style="font-size:11px;color:rgba(255,255,255,0.85);margin-top:3px;' . $F . '">Mi alcancía 360 · Postventa</div>'
+    . '</td></tr></table></td>'
+    . '<td align="right" valign="middle"><div style="display:inline-block;background:rgba(255,255,255,0.14);border-radius:12px;font-size:10.5px;font-weight:700;letter-spacing:1.2px;color:#FFFFFF;padding:5px 10px;' . $F . '">AVISO DE EQUIPO</div></td>'
+    . '</tr></table></td></tr>'
+    . '<tr><td bgcolor="#FBF6EA" class="bc-pad" style="background:#FBF6EA;background:linear-gradient(180deg,#FBF6EA 0%,#FFFFFF 100%);padding:30px 32px 26px;">'
+    . '<div style="font-size:11px;font-weight:600;letter-spacing:1.4px;color:#8A5F0F;' . $F . '">' . esc_html($label_long) . '</div>'
+    . '<div style="font-size:18px;font-weight:500;color:#0E2438;margin-top:10px;' . $F . '">Hola ' . esc_html($nombre) . ', esta semana</div>'
+    . '<div style="font-size:42px;line-height:50px;font-weight:700;color:#0A6CB4;' . $FC . '">' . intval($sin) . ($sin === 1 ? ' asesor sin ventas' : ' asesores sin ventas') . '</div>'
+    . '<div style="font-size:15px;color:#5B6B80;' . $F . '">de ' . intval($total) . ' en tu equipo. Un mensaje a tiempo puede activar su próxima venta.</div>'
+    . ($tiendas_txt !== '' ? '<div style="font-size:12px;color:#8494A6;margin-top:6px;' . $F . '">' . esc_html($tiendas_txt) . ' · ' . esc_html($label_short) . '</div>' : '')
+    . '</td></tr>'
+    . '<tr><td class="bc-pad" style="padding:24px 32px 8px;">'
+    . '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #DCE3EB;box-sizing:border-box;"><tr>'
+    . '<td width="33%" valign="top" class="bc-kpi" style="padding:14px 16px;background:#FFFFFF;"><div style="font-size:26px;font-weight:700;color:#0E2438;' . $FC . '">' . intval($total) . '</div><div style="font-size:10px;font-weight:600;letter-spacing:1px;color:#8494A6;margin-top:4px;' . $F . '">ASESORES EN EQUIPO</div></td>'
+    . '<td width="34%" valign="top" class="bc-kpi" style="padding:14px 16px;background:#F5F8FB;border-left:1px solid #DCE3EB;border-right:1px solid #DCE3EB;"><div style="font-size:26px;font-weight:700;color:#1B6E46;' . $FC . '">' . intval($con) . '</div><div style="font-size:10px;font-weight:600;letter-spacing:1px;color:#8494A6;margin-top:4px;' . $F . '">CON VENTAS</div></td>'
+    . '<td width="33%" valign="top" class="bc-kpi" style="padding:14px 16px;background:#FFFFFF;"><div style="font-size:26px;font-weight:700;color:#B3352A;' . $FC . '">' . intval($sin) . '</div><div style="font-size:10px;font-weight:600;letter-spacing:1px;color:#8494A6;margin-top:4px;' . $F . '">SIN VENTAS</div></td>'
+    . '</tr></table></td></tr>'
+    . '<tr><td class="bc-pad" style="padding:18px 32px 0;">'
+    . '<div style="font-size:11px;font-weight:600;letter-spacing:1.4px;color:#5B6B80;' . $F . '">ASESORES SIN VENTAS ESTA SEMANA</div>'
+    . '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:10px;border:1px solid #DCE3EB;"><tr>'
+    . '<td style="padding:10px 14px;background:#F5F8FB;font-size:11px;font-weight:600;letter-spacing:1px;color:#5B6B80;' . $F . '">ASESOR</td>'
+    . '<td style="padding:10px 14px;background:#F5F8FB;font-size:11px;font-weight:600;letter-spacing:1px;color:#5B6B80;' . $F . '">TIENDA</td>'
+    . '<td align="right" style="padding:10px 14px;background:#F5F8FB;font-size:11px;font-weight:600;letter-spacing:1px;color:#5B6B80;' . $F . '">ESTADO</td>'
+    . '</tr>' . $filas . '</table>'
+    . '<div style="font-size:12px;color:#5B6B80;margin-top:10px;' . $F . '">Te sugerimos contactarlos para ver cómo apoyarlos a cerrar su primera venta de la semana. Cada registro suma a la meta del equipo.</div>'
+    . '</td></tr>'
+    . '<tr><td align="center" class="bc-pad" style="padding:22px 32px 30px;">'
+    . '<a href="' . esc_url($url) . '" style="display:inline-block;background:#0A6CB4;font-size:15px;font-weight:700;letter-spacing:1.5px;color:#FFFFFF;text-decoration:none;padding:14px 36px;' . $FC . '">VER MI EQUIPO</a>'
+    . '</td></tr>'
+    . '<tr><td class="bc-pad" style="background:#F5F8FB;padding:20px 32px;">'
+    . '<div style="font-size:11px;line-height:13px;color:#5B6B80;' . $F . '">Listado con fines de acompañamiento. Por privacidad, solo se muestran nombres y conteo de la semana (' . esc_html($label_short) . ').</div>'
+    . '<div style="font-size:11px;line-height:13px;color:#8494A6;margin-top:8px;' . $F . '">Correo automático de Mi Alcancía 360 · Gildemeister Postventa · No respondas a este mensaje.</div>'
+    . '</td></tr>'
+    . '</table></td></tr></table></body></html>';
+}
+
+function billetera_summary_render_text_jefe($user, $week_start, $week_end, $payload = null) {
+    if (!is_array($payload)) {
+        $payload = billetera_summary_get_payload_jefe($user ? $user->ID : 0, $week_start, $week_end);
+    }
+    $nombre = $user ? $user->display_name : '';
+    $label = billetera_summary_week_label($week_start, $week_end);
+    $t = "Aviso de equipo · $label\nHola $nombre\n";
+    $t .= intval($payload['sin_total'] ?? 0) . ' de ' . intval($payload['equipo_total'] ?? 0) . " asesores sin ventas esta semana.\n\n";
+    foreach ((array) ($payload['sin_ventas'] ?? []) as $a) {
+        $t .= '- ' . $a['nombre'] . ($a['tienda'] !== '' ? ' (' . $a['tienda'] . ')' : '') . "\n";
+    }
+    $t .= "\n" . home_url('/') . "\n";
+    return $t;
+}
+
 function billetera_summary_render_semanal($user, $stats, $week_start, $week_end) {
     $variant = billetera_summary_variant($week_start, $week_end);
     // Hook para el segundo diseño (cierre). Por ahora ambos usan v2 semanal.
@@ -1067,28 +1307,48 @@ function billetera_summary_phpmailer_alt_body($phpmailer) {
 // ============================================================================
 
 /**
- * Encola un correo por cada asesor con email para la última semana.
+ * Encola un correo por cada asesor con email para la última semana,
+ * más un aviso por cada jefe de venta con al menos 1 asesor sin ventas.
  * Devuelve un resumen del resultado.
  */
 function billetera_summary_seed_queue($force = false) {
     global $wpdb;
     $table = billetera_summary_queue_table();
+    billetera_summary_ensure_kind_column();
+    $has_kind = billetera_summary_has_kind_column();
 
     list($week_start, $week_end) = billetera_summary_last_week_range();
 
     if (!$force && !billetera_summary_is_active()) {
-        return ['inserted' => 0, 'skipped' => true, 'reason' => 'inactivo', 'week_start' => $week_start, 'week_end' => $week_end];
+        return ['inserted' => 0, 'inserted_jefes' => 0, 'skipped' => true, 'reason' => 'inactivo', 'week_start' => $week_start, 'week_end' => $week_end];
     }
 
     if (!$force && get_option('billetera_summary_ultima_semana') === $week_start) {
-        return ['inserted' => 0, 'skipped' => true, 'reason' => 'ya_encolada', 'week_start' => $week_start, 'week_end' => $week_end];
+        return ['inserted' => 0, 'inserted_jefes' => 0, 'skipped' => true, 'reason' => 'ya_encolada', 'week_start' => $week_start, 'week_end' => $week_end];
     }
 
-    $existentes = $wpdb->get_col($wpdb->prepare(
-        "SELECT DISTINCT user_id FROM $table WHERE week_start = %s",
-        $week_start
-    ));
-    $existentes = array_map('intval', (array) $existentes);
+    if ($has_kind) {
+        $existentes_rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT user_id, kind FROM $table WHERE week_start = %s",
+            $week_start
+        ));
+        $existentes_asesor = [];
+        $existentes_jefe = [];
+        foreach ((array) $existentes_rows as $er) {
+            if (($er->kind ?? 'asesor') === 'jefe') {
+                $existentes_jefe[intval($er->user_id)] = true;
+            } else {
+                $existentes_asesor[intval($er->user_id)] = true;
+            }
+        }
+    } else {
+        $existentes = $wpdb->get_col($wpdb->prepare(
+            "SELECT DISTINCT user_id FROM $table WHERE week_start = %s",
+            $week_start
+        ));
+        $existentes_asesor = array_fill_keys(array_map('intval', (array) $existentes), true);
+        $existentes_jefe = [];
+    }
 
     $inserted = 0;
     $offset   = 0;
@@ -1117,18 +1377,25 @@ function billetera_summary_seed_queue($force = false) {
             $uid   = intval($u->ID);
             $email = sanitize_email($u->user_email);
 
-            if (!$email || !is_email($email) || in_array($uid, $existentes, true)) {
+            if (!$email || !is_email($email) || isset($existentes_asesor[$uid])) {
                 continue;
             }
 
-            $placeholders[] = '(%d, %s, %s, %s, %s, 0, %s)';
-            array_push($params, $uid, $email, $week_start, $week_end, 'pending', $now);
+            if ($has_kind) {
+                $placeholders[] = '(%d, %s, %s, %s, %s, %s, 0, %s)';
+                array_push($params, $uid, $email, $week_start, $week_end, 'asesor', 'pending', $now);
+            } else {
+                $placeholders[] = '(%d, %s, %s, %s, %s, 0, %s)';
+                array_push($params, $uid, $email, $week_start, $week_end, 'pending', $now);
+            }
             $inserted++;
         }
 
         if ($placeholders) {
-            $sql = "INSERT INTO $table (user_id, email, week_start, week_end, status, attempts, created_at) VALUES "
-                . implode(',', $placeholders);
+            $cols = $has_kind
+                ? "(user_id, email, week_start, week_end, kind, status, attempts, created_at)"
+                : "(user_id, email, week_start, week_end, status, attempts, created_at)";
+            $sql = "INSERT INTO $table $cols VALUES " . implode(',', $placeholders);
             $wpdb->query($wpdb->prepare($sql, ...$params));
         }
 
@@ -1137,9 +1404,73 @@ function billetera_summary_seed_queue($force = false) {
         }
     }
 
+    $inserted_jefes = $has_kind ? billetera_summary_seed_jefes($week_start, $week_end, $existentes_jefe) : 0;
+
     update_option('billetera_summary_ultima_semana', $week_start, false);
 
-    return ['inserted' => $inserted, 'skipped' => false, 'week_start' => $week_start, 'week_end' => $week_end];
+    return ['inserted' => $inserted, 'inserted_jefes' => $inserted_jefes, 'skipped' => false, 'week_start' => $week_start, 'week_end' => $week_end];
+}
+
+/**
+ * Encola un aviso por cada jefe de venta con tienda asignada que tenga
+ * al menos 1 asesor sin registros en la semana (cero filas propias).
+ * Se omite al jefe si todos vendieron o si no tiene equipo.
+ */
+function billetera_summary_seed_jefes($week_start, $week_end, $existentes_jefe = []) {
+    global $wpdb;
+    $table = billetera_summary_queue_table();
+    if (!billetera_summary_has_kind_column()) {
+        return 0;
+    }
+
+    $jefes = get_users([
+        'role'   => 'jefe_venta',
+        'fields' => ['ID', 'user_email'],
+        'number' => -1,
+        'orderby' => 'ID',
+        'order'   => 'ASC',
+    ]);
+    if (empty($jefes)) {
+        return 0;
+    }
+
+    $inserted = 0;
+    $now = current_time('mysql');
+    $placeholders = [];
+    $params = [];
+
+    foreach ($jefes as $j) {
+        $jid = intval($j->ID);
+        if (isset($existentes_jefe[$jid])) {
+            continue;
+        }
+        $email = sanitize_email($j->user_email);
+        if (!$email || !is_email($email)) {
+            continue;
+        }
+        // Solo jefes con tienda asignada.
+        if (function_exists('billetera_jefe_tiendas')) {
+            $tiendas = billetera_jefe_tiendas($jid);
+            if (empty($tiendas)) {
+                continue;
+            }
+        }
+        $payload = billetera_summary_get_payload_jefe($jid, $week_start, $week_end);
+        if (empty($payload['sin_ventas'])) {
+            continue; // Todos vendieron o sin equipo: no se envía.
+        }
+        $placeholders[] = '(%d, %s, %s, %s, %s, %s, 0, %s)';
+        array_push($params, $jid, $email, $week_start, $week_end, 'jefe', 'pending', $now);
+        $inserted++;
+    }
+
+    if ($placeholders) {
+        $sql = "INSERT INTO $table (user_id, email, week_start, week_end, kind, status, attempts, created_at) VALUES "
+            . implode(',', $placeholders);
+        $wpdb->query($wpdb->prepare($sql, ...$params));
+    }
+
+    return $inserted;
 }
 
 // ============================================================================
@@ -1232,11 +1563,29 @@ function billetera_summary_send_one($row, $override_email = '') {
     }
 
     $to = $override_email !== '' ? $override_email : $user->user_email;
+    $kind = isset($row->kind) ? (string) $row->kind : 'asesor';
 
-    $stats   = billetera_summary_stats_usuario($user->ID, $row->week_start, $row->week_end);
-    $subject = billetera_summary_subject($row->week_start, $row->week_end, $user);
-    $html    = billetera_summary_render_email($user, $stats, $row->week_start, $row->week_end);
-    $text    = billetera_summary_render_text($user, $stats, $row->week_start, $row->week_end);
+    if ($kind === 'jefe') {
+        $payload = billetera_summary_get_payload_jefe($user->ID, $row->week_start, $row->week_end);
+        if (empty($payload['sin_ventas'])) {
+            $wpdb->update(
+                $table,
+                ['status' => 'skipped', 'error' => 'Todos vendieron: sin aviso', 'sent_at' => current_time('mysql')],
+                ['id' => $row->id],
+                ['%s', '%s', '%s'],
+                ['%d']
+            );
+            return false;
+        }
+        $subject = billetera_summary_subject_jefe($row->week_start, $row->week_end, $payload);
+        $html    = billetera_summary_render_jefe($user, $row->week_start, $row->week_end, $payload);
+        $text    = billetera_summary_render_text_jefe($user, $row->week_start, $row->week_end, $payload);
+    } else {
+        $stats   = billetera_summary_stats_usuario($user->ID, $row->week_start, $row->week_end);
+        $subject = billetera_summary_subject($row->week_start, $row->week_end, $user);
+        $html    = billetera_summary_render_email($user, $stats, $row->week_start, $row->week_end);
+        $text    = billetera_summary_render_text($user, $stats, $row->week_start, $row->week_end);
+    }
 
     $headers = [
         'Content-Type: text/html; charset=UTF-8',
@@ -1303,6 +1652,32 @@ function billetera_summary_sample_users($limit = 200) {
     ]);
 }
 
+function billetera_summary_sample_jefes($limit = 50) {
+    $jefes = get_users([
+        'role'    => 'jefe_venta',
+        'fields'  => ['ID', 'display_name', 'user_email'],
+        'number'  => $limit,
+        'orderby' => 'ID',
+        'order'   => 'DESC',
+    ]);
+    // Prioriza jefes que sí tendrían aviso esta semana (con equipo sin ventas).
+    if (!$jefes) {
+        return [];
+    }
+    list($ws, $we) = billetera_summary_last_week_range();
+    $con_aviso = [];
+    $sin_aviso = [];
+    foreach ($jefes as $j) {
+        $p = billetera_summary_get_payload_jefe($j->ID, $ws, $we);
+        if (!empty($p['sin_ventas'])) {
+            $con_aviso[] = $j;
+        } else {
+            $sin_aviso[] = $j;
+        }
+    }
+    return array_merge($con_aviso, $sin_aviso);
+}
+
 // ============================================================================
 // Preview (admin_post)
 // ============================================================================
@@ -1323,6 +1698,13 @@ function billetera_summary_preview_output() {
     }
 
     list($week_start, $week_end) = billetera_summary_last_week_range();
+    // ?kind=jefe previsualiza el aviso de equipo (asesores sin ventas).
+    if (isset($_GET['kind']) && $_GET['kind'] === 'jefe') {
+        $payload = billetera_summary_get_payload_jefe($uid, $week_start, $week_end);
+        header('Content-Type: text/html; charset=UTF-8');
+        echo billetera_summary_render_jefe($user, $week_start, $week_end, $payload);
+        exit;
+    }
     // ?variant=cierre fuerza una semana que cruza fin de mes para previsualizar el template de cierre.
     if (isset($_GET['variant']) && $_GET['variant'] === 'cierre' && !billetera_summary_is_closing_week($week_start, $week_end)) {
         try {
@@ -1385,7 +1767,7 @@ function billetera_render_resumen_page() {
             $msg = 'Configuración guardada.';
         } elseif ($action === 'seed_now') {
             $res = billetera_summary_seed_queue(true);
-            $msg = 'Cola generada: ' . intval($res['inserted']) . ' correo(s) encolado(s) para ' . billetera_summary_week_label($res['week_start'], $res['week_end']) . '.';
+            $msg = 'Cola generada: ' . intval($res['inserted']) . ' asesor(es) + ' . intval($res['inserted_jefes'] ?? 0) . ' jefe(s) encolados para ' . billetera_summary_week_label($res['week_start'], $res['week_end']) . '.';
         } elseif ($action === 'process_now') {
             $res = billetera_summary_process_batch(true);
             $msg = 'Lote procesado: ' . intval($res['processed']) . ' correo(s) · enviados ' . intval($res['sent']) . ' · fallidos ' . intval($res['failed']) . '.';
@@ -1403,13 +1785,22 @@ function billetera_render_resumen_page() {
                 $uid  = intval($_POST['test_user_id'] ?? 0);
                 $user = $uid ? get_userdata($uid) : null;
                 if (!$user) {
-                    $err = 'Selecciona un asesor válido para la prueba.';
+                    $err = 'Selecciona un usuario válido para la prueba.';
                 } else {
                     list($week_start, $week_end) = billetera_summary_last_week_range();
-                    $stats   = billetera_summary_stats_usuario($user->ID, $week_start, $week_end);
-                    $subject = '[PRUEBA] ' . billetera_summary_subject($week_start, $week_end, $user);
-                    $html    = billetera_summary_render_email($user, $stats, $week_start, $week_end);
-                    $text    = billetera_summary_render_text($user, $stats, $week_start, $week_end);
+                    $is_jefe = in_array('jefe_venta', (array) $user->roles, true)
+                        || (isset($_POST['test_kind']) && $_POST['test_kind'] === 'jefe');
+                    if ($is_jefe) {
+                        $payload = billetera_summary_get_payload_jefe($user->ID, $week_start, $week_end);
+                        $subject = '[PRUEBA] ' . billetera_summary_subject_jefe($week_start, $week_end, $payload);
+                        $html    = billetera_summary_render_jefe($user, $week_start, $week_end, $payload);
+                        $text    = billetera_summary_render_text_jefe($user, $week_start, $week_end, $payload);
+                    } else {
+                        $stats   = billetera_summary_stats_usuario($user->ID, $week_start, $week_end);
+                        $subject = '[PRUEBA] ' . billetera_summary_subject($week_start, $week_end, $user);
+                        $html    = billetera_summary_render_email($user, $stats, $week_start, $week_end);
+                        $text    = billetera_summary_render_text($user, $stats, $week_start, $week_end);
+                    }
 
                     $headers = [
                         'Content-Type: text/html; charset=UTF-8',
@@ -1443,16 +1834,32 @@ function billetera_render_resumen_page() {
     list($week_start, $week_end) = billetera_summary_last_week_range();
     $week_label = billetera_summary_week_label($week_start, $week_end);
 
-    $counts_raw = $wpdb->get_results("SELECT status, COUNT(*) AS c FROM $table GROUP BY status");
+    $has_kind = billetera_summary_has_kind_column();
+    if ($has_kind) {
+        $counts_raw = $wpdb->get_results("SELECT status, kind, COUNT(*) AS c FROM $table GROUP BY status, kind");
+    } else {
+        $counts_raw = $wpdb->get_results("SELECT status, COUNT(*) AS c FROM $table GROUP BY status");
+    }
     $counts = ['pending' => 0, 'sent' => 0, 'failed' => 0, 'skipped' => 0];
+    $counts_jefe = ['pending' => 0, 'sent' => 0, 'failed' => 0, 'skipped' => 0];
     foreach ($counts_raw as $c) {
-        $counts[$c->status] = intval($c->c);
+        $k = ($has_kind && isset($c->kind) && $c->kind === 'jefe') ? 'jefe' : 'asesor';
+        if ($k === 'jefe') {
+            $counts_jefe[$c->status] = intval($c->c);
+        } else {
+            $counts[$c->status] = isset($counts[$c->status]) ? intval($counts[$c->status]) + intval($c->c) : intval($c->c);
+            // Sin columna kind, todo es de asesores.
+            if (!$has_kind) {
+                $counts[$c->status] = intval($c->c);
+            }
+        }
     }
 
     $next_worker = wp_next_scheduled('billetera_summary_worker_hook');
     $next_seed   = wp_next_scheduled('billetera_summary_seed_hook');
 
     $sample_users = billetera_summary_sample_users();
+    $sample_jefes = billetera_summary_sample_jefes();
 
     $preview_url = wp_nonce_url(
         admin_url('admin-post.php?action=billetera_summary_preview&user_id=' . (int) ($sample_users ? $sample_users[0]->ID : 0)),
@@ -1460,6 +1867,10 @@ function billetera_render_resumen_page() {
     );
     $preview_cierre_url = wp_nonce_url(
         admin_url('admin-post.php?action=billetera_summary_preview&user_id=' . (int) ($sample_users ? $sample_users[0]->ID : 0) . '&variant=cierre'),
+        'billetera_summary_preview'
+    );
+    $preview_jefe_url = wp_nonce_url(
+        admin_url('admin-post.php?action=billetera_summary_preview&kind=jefe&user_id=' . (int) ($sample_jefes ? $sample_jefes[0]->ID : 0)),
         'billetera_summary_preview'
     );
 
@@ -1489,11 +1900,20 @@ function billetera_render_resumen_page() {
     <div class="bc-card">
         <h2 style="margin-top:0;">Cola</h2>
         <p>
-            Pendientes: <strong><?php echo intval($counts['pending']); ?></strong> ·
+            Asesores — Pendientes: <strong><?php echo intval($counts['pending']); ?></strong> ·
             Enviados: <strong><?php echo intval($counts['sent']); ?></strong> ·
             Fallidos: <strong><?php echo intval($counts['failed']); ?></strong> ·
             Omitidos: <strong><?php echo intval($counts['skipped']); ?></strong>
         </p>
+        <?php if ($has_kind): ?>
+        <p>
+            Jefes — Pendientes: <strong><?php echo intval($counts_jefe['pending']); ?></strong> ·
+            Enviados: <strong><?php echo intval($counts_jefe['sent']); ?></strong> ·
+            Fallidos: <strong><?php echo intval($counts_jefe['failed']); ?></strong> ·
+            Omitidos: <strong><?php echo intval($counts_jefe['skipped']); ?></strong>
+            <span style="color:#5b6b80;">(solo jefes con equipo sin ventas; si todos vendieron no se encola)</span>
+        </p>
+        <?php endif; ?>
         <form method="post" style="display:inline-block;margin-right:8px;">
             <?php wp_nonce_field('billetera_catalog'); ?>
             <input type="hidden" name="bc_action" value="seed_now">
@@ -1596,6 +2016,27 @@ function billetera_render_resumen_page() {
         <?php if (!$test_email): ?>
             <p style="color:#b3352a;">Configura un correo de prueba arriba para habilitar el envío.</p>
         <?php endif; ?>
+        <hr style="margin:18px 0;border:0;border-top:1px solid #DCE3EB;">
+        <p style="color:#5b6b80;">Envía el aviso de un jefe a tu correo de prueba (lista sus asesores sin ventas de la semana <?php echo esc_html($week_label); ?>).</p>
+        <form method="post" class="bc-grid">
+            <?php wp_nonce_field('billetera_catalog'); ?>
+            <input type="hidden" name="bc_action" value="send_test">
+            <input type="hidden" name="test_kind" value="jefe">
+            <div class="bc-field">
+                <label class="bc-label">Jefe de muestra</label>
+                <select name="test_user_id" class="bc-input">
+                    <?php if (!$sample_jefes): ?>
+                        <option value="0">No hay jefes</option>
+                    <?php else: foreach ($sample_jefes as $u): ?>
+                        <option value="<?php echo intval($u->ID); ?>"><?php echo esc_html($u->display_name . ' (' . $u->user_email . ')'); ?></option>
+                    <?php endforeach; endif; ?>
+                </select>
+            </div>
+            <div class="bc-field bc-field--actions">
+                <button type="submit" class="button button-primary" <?php disabled(!$test_email || !$sample_jefes); ?>>Enviar prueba a jefe</button>
+                <a class="button" href="<?php echo esc_url($preview_jefe_url); ?>" target="_blank" rel="noopener">Ver preview jefe</a>
+            </div>
+        </form>
     </div>
     <?php
     billetera_bc_close();

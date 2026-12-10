@@ -72,6 +72,12 @@
 }
 
 /* ===== Chips multiselect ===== */
+/* El select nativo se oculta desde el CSS (no desde el JS) para evitar
+   el parpadeo: antes se veía el multiselect por defecto ~1s hasta que
+   admin.js lo transformaba en chips. El JS construye la caja encima. */
+select.hu-chips {
+    display: none;
+}
 .hu-chips { position: relative; }
 .hu-chips__native { display: none !important; }
 

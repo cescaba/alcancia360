@@ -102,7 +102,7 @@ function billetera_catalog_admin_assets() {
     }
 
     $base = defined('BILLETERA_CATALOG_URL') ? BILLETERA_CATALOG_URL : plugin_dir_url(dirname(__DIR__) . '/billetera-catalog.php');
-    wp_enqueue_style('billetera-catalog-admin', $base . 'assets/admin.css', [], '1.3');
+    wp_enqueue_style('billetera-catalog-admin', $base . 'assets/admin.css', [], '1.9');
     wp_enqueue_script('billetera-catalog-admin', $base . 'assets/admin.js', [], '1.4', true);
 }
 
@@ -113,8 +113,8 @@ function billetera_bc_post($key, $default = '') {
     return isset($_POST[$key]) ? wp_unslash($_POST[$key]) : $default;
 }
 
-function billetera_bc_open($title, $desc = '') {
-    echo '<div class="wrap bc-wrap">';
+function billetera_bc_open($title, $desc = '', $wide = true) {
+    echo '<div class="wrap bc-wrap' . ($wide ? ' bc-wrap--wide' : '') . '">';
     echo '<h1 class="bc-title">' . esc_html($title) . '</h1>';
     if ($desc !== '') {
         echo '<p class="bc-desc">' . esc_html($desc) . '</p>';
@@ -322,7 +322,7 @@ function billetera_render_categorias_page() {
         <table class="wp-list-table widefat fixed striped">
             <thead>
                 <tr>
-                    <th style="width:60px;">ID</th>
+                    <th class="col-id" style="width:60px;">ID</th>
                     <th>Líneas</th>
                     <th>Nombre</th>
                     <th>Slug</th>
@@ -336,7 +336,7 @@ function billetera_render_categorias_page() {
                     <tr><td colspan="7">Sin categorías registradas.</td></tr>
                 <?php else: foreach ($rows as $r): ?>
                     <tr>
-                        <td><?php echo intval($r->id); ?></td>
+                        <td class="col-id"><?php echo intval($r->id); ?></td>
                         <td><?php echo esc_html($r->lineas_txt ?: '—'); ?></td>
                         <td><strong><?php echo esc_html($r->nombre); ?></strong></td>
                         <td><code><?php echo esc_html($r->slug); ?></code></td>
@@ -543,7 +543,7 @@ function billetera_render_subcategorias_page() {
         <table class="wp-list-table widefat fixed striped">
             <thead>
                 <tr>
-                    <th style="width:60px;">ID</th>
+                    <th class="col-id" style="width:60px;">ID</th>
                     <th>Líneas</th>
                     <th>Categoría</th>
                     <th>Subcategoría</th>
@@ -558,7 +558,7 @@ function billetera_render_subcategorias_page() {
                     <tr><td colspan="8">Sin subcategorías registradas.</td></tr>
                 <?php else: foreach ($rows as $r): ?>
                     <tr>
-                        <td><?php echo intval($r->id); ?></td>
+                        <td class="col-id"><?php echo intval($r->id); ?></td>
                         <td><?php echo esc_html($r->lineas_nombres ?: '—'); ?></td>
                         <td><?php echo esc_html($r->categoria); ?></td>
                         <td><strong><?php echo esc_html($r->nombre); ?></strong></td>
@@ -1006,7 +1006,7 @@ function billetera_render_comisiones_page() {
         <table class="wp-list-table widefat fixed striped">
             <thead>
                 <tr>
-                    <th style="width:60px;">ID</th>
+                    <th class="col-id" style="width:60px;">ID</th>
                     <th>Línea</th>
                     <th>Categoría</th>
                     <th>Subcategoría</th>
@@ -1022,7 +1022,7 @@ function billetera_render_comisiones_page() {
                     <tr><td colspan="9">Sin comisiones registradas.</td></tr>
                 <?php else: foreach ($rows as $r): $dealer_name = $r->distribuidor_id ? get_the_title($r->distribuidor_id) : 'Genérica (TODOS)'; ?>
                     <tr>
-                        <td><?php echo intval($r->id); ?></td>
+                        <td class="col-id"><?php echo intval($r->id); ?></td>
                         <td><?php echo esc_html($r->linea ?: '—'); ?></td>
                         <td><?php echo esc_html($r->categoria); ?></td>
                         <td><strong><?php echo esc_html($r->subcategoria); ?></strong></td>
@@ -1179,7 +1179,7 @@ function billetera_render_metas_page() {
         <table class="wp-list-table widefat fixed striped">
             <thead>
                 <tr>
-                    <th style="width:60px;">ID</th>
+                    <th class="col-id" style="width:60px;">ID</th>
                     <th>Sucursal</th>
                     <th>Línea</th>
                     <th>Tipo</th>
@@ -1192,7 +1192,7 @@ function billetera_render_metas_page() {
                     <tr><td colspan="6">Sin metas registradas.</td></tr>
                 <?php else: foreach ($rows as $r): ?>
                     <tr>
-                        <td><?php echo intval($r->id); ?></td>
+                        <td class="col-id"><?php echo intval($r->id); ?></td>
                         <td><?php echo esc_html(get_the_title($r->tienda_id) ?: ('#' . intval($r->tienda_id))); ?></td>
                         <td><?php echo esc_html($r->linea_nombre ?: $r->linea_codigo); ?></td>
                         <td><?php echo esc_html($r->tipo); ?></td>
@@ -1405,7 +1405,7 @@ function billetera_render_metas_sucursal_admin_page() {
         <table class="wp-list-table widefat fixed striped">
             <thead>
                 <tr>
-                    <th style="width:60px;">ID</th>
+                    <th class="col-id" style="width:60px;">ID</th>
                     <th>Sucursal</th>
                     <th>Línea</th>
                     <th>Categoría</th>
@@ -1419,7 +1419,7 @@ function billetera_render_metas_sucursal_admin_page() {
                     <tr><td colspan="7">Sin metas de sucursal registradas.</td></tr>
                 <?php else: foreach ($rows as $r): ?>
                     <tr>
-                        <td><?php echo intval($r->id); ?></td>
+                        <td class="col-id"><?php echo intval($r->id); ?></td>
                         <td><?php echo esc_html(get_the_title($r->tienda_id) ?: ('#' . intval($r->tienda_id))); ?></td>
                         <td><?php echo esc_html($r->linea_nombre ?: $r->linea_codigo); ?></td>
                         <td><?php echo esc_html($r->categoria_nombre ?: ('#' . intval($r->categoria_id))); ?></td>
@@ -2210,7 +2210,7 @@ function billetera_render_bonus_page() {
                                 $reglas[] = $nueva;
                             }
                             update_option('billetera_bonus_reglas', $reglas, false);
-                            $msg = ($found ? 'Regla actualizada' : 'Regla creada') . $nota_sub . '. Aplica a: ' . billetera_bonus_regla_describe($nueva) . '.';
+                            $msg = ($found ? 'Regla actualizada' : 'Regla creada') . $nota_sub . '. Aplica a: ' . billetera_bonus_regla_describe($nueva) . '. Solo aplica a ventas futuras; si ya hubo ventas este mes, usa “Recalcular mes actual” de abajo.';
                             if ($es_tramo) {
                                 $msg .= ' Tramo de escalera: al alcanzar este umbral se revalorizan las ventas del mes al tramo más alto (ej. ×2 en 4 y ×3 en 8).';
                                 if ($tramo_mixto) {
@@ -2238,7 +2238,14 @@ function billetera_render_bonus_page() {
                 }
             }
             update_option('billetera_bonus_reglas', $nuevas, false);
-            $msg = 'Regla eliminada.';
+            $msg = 'Regla eliminada. Si ya había ventas este mes con esa regla, usa “Recalcular mes actual” de abajo para aplicar el cambio.';
+        } elseif ($action === 'recalc_mes_actual') {
+            if (!current_user_can(BILLETERA_CATALOG_CAP)) {
+                $err = 'Sin permiso para recalcular.';
+            } else {
+                $res = function_exists('billetera_bonus_recalcular_mes_actual') ? billetera_bonus_recalcular_mes_actual() : ['usuarios' => 0, 'ventas' => 0];
+                $msg = 'Mes actual recalculado: ' . intval($res['ventas']) . ' ventas de ' . intval($res['usuarios']) . ' asesores. Solo se tocó el mes en curso.';
+            }
         }
     }
 
@@ -2546,6 +2553,16 @@ function billetera_render_bonus_page() {
             </tbody>
         </table>
         <?php endif; ?>
+    </div>
+
+    <div class="bc-card">
+        <h2 class="bc-card__title">Recalcular mes actual</h2>
+        <p class="bc-desc">Aplica las reglas vigentes a todas las ventas del mes en curso de una vez (asesores + espejos de jefe). Nunca toca meses cerrados. Úsalo después de crear, editar o eliminar una regla si ya hubo ventas este mes.</p>
+        <form method="post" onsubmit="return confirm('¿Recalcular todas las ventas del mes en curso con las reglas actuales?');">
+            <?php wp_nonce_field('billetera_catalog'); ?>
+            <input type="hidden" name="bc_action" value="recalc_mes_actual">
+            <button type="submit" class="button button-secondary">Recalcular mes actual</button>
+        </form>
     </div>
     <?php
     billetera_bc_close();

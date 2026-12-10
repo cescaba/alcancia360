@@ -91,9 +91,13 @@ class HU_UserTiendaAssociation {
      * usuario, editar usuario, metaboxes de tiendas).
      */
     public function enqueue_admin_styles() {
-        wp_enqueue_style('hu-admin', HU_PLUGIN_URL . 'assets/admin.css', [], '1.1');
+        wp_enqueue_style('hu-admin', HU_PLUGIN_URL . 'assets/admin.css', [], '1.2');
         // El widget .hu-chips (buscador + chips) necesita su JS para inicializar.
-        wp_enqueue_script('hu-admin', HU_PLUGIN_URL . 'assets/admin.js', [], '1.1', true);
+        wp_enqueue_script('hu-admin', HU_PLUGIN_URL . 'assets/admin.js', [], '1.2', true);
+        // Sin JS el select nativo debe seguir visible (va oculto desde el CSS).
+        add_action('admin_head', function () {
+            echo '<noscript><style>select.hu-chips{display:block !important;}</style></noscript>';
+        });
     }
 
     /**
